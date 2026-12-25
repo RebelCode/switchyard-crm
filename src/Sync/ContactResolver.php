@@ -80,15 +80,29 @@ final class ContactResolver {
 		return (bool) apply_filters( 'switchyard_user_email_confirmed', $confirmed, $user_id, $user->user_email );
 	}
 
-	public function confirm_email( int $user_id ): void {
+	/**
+	 * @param string|null $email_hash The address that was reviewed, when someone other than the user vouches for it.
+	 * @return bool False when the user has no address, or it is no longer the reviewed one.
+	 */
+	public function confirm_email( int $user_id, ?string $email_hash = null ): bool {
 		$user = get_userdata( $user_id );
 
-		if ( $user instanceof WP_User && '' !== $user->user_email ) {
-			update_user_meta( $user_id, self::META_CONFIRMED_EMAIL, self::email_hash( $user->user_email ) );
+		if ( ! $user instanceof WP_User || '' === $user->user_email ) {
+			return false;
 		}
+
+		$current = self::email_hash( $user->user_email );
+
+		if ( null !== $email_hash && ! hash_equals( $current, $email_hash ) ) {
+			return false;
+		}
+
+		update_user_meta( $user_id, self::META_CONFIRMED_EMAIL, $current );
+
+		return true;
 	}
 
-	private static function email_hash( string $email ): string {
+	public static function email_hash( string $email ): string {
 		return hash( 'sha256', strtolower( $email ) );
 	}
 

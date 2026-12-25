@@ -70,7 +70,14 @@ final class UserSync {
 		);
 		add_action( self::HOOK_PULL, array( $this, 'pull' ) );
 		add_action( self::HOOK_REGISTER, array( $this, 'register_user' ) );
-		add_action( self::HOOK_CONFIRM_EMAIL, array( $this, 'confirm_email' ) );
+		add_action(
+			self::HOOK_CONFIRM_EMAIL,
+			function ( int $user_id, string $email_hash = '' ): void {
+				$this->confirm_email( $user_id, $email_hash );
+			},
+			10,
+			2
+		);
 	}
 
 	public function on_register( int $user_id ): void {
@@ -91,13 +98,24 @@ final class UserSync {
 	/**
 	 * Records that the user owns their email address, which lets them be linked
 	 * to a contact that already had it.
+	 *
+	 * @param string|null $email_hash Only confirm this address, as hashed by ContactResolver::email_hash().
 	 */
-	public function confirm_email( int $user_id ): void {
-		$this->resolver->confirm_email( $user_id );
+	public function confirm_email( int $user_id, ?string $email_hash = null ): bool {
+		if ( ! $this->resolver->confirm_email( $user_id, $email_hash ) ) {
+			$this->logger->notice(
+				'This email was not confirmed, because it is missing or has changed since it was reviewed.',
+				array( 'user_id' => $user_id )
+			);
+
+			return false;
+		}
 
 		if ( null === $this->resolver->cached_id( $user_id ) ) {
 			$this->queue->dispatch( 'switchyard_refresh_user_tags', array( $user_id ) );
 		}
+
+		return true;
 	}
 
 	/**

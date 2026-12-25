@@ -96,7 +96,14 @@ final class UserPanel {
 		}
 
 		foreach ( $actions as $do => $label ) {
-			printf( '<a href="%s" class="button">%s</a> ', esc_url( $this->url( $user->ID, $do ) ), esc_html( $label ) );
+			$url = $this->url( $user->ID, $do );
+
+			// Ties the confirmation to the address on this screen.
+			if ( 'confirm' === $do ) {
+				$url = add_query_arg( array( 'address' => ContactResolver::email_hash( $user->user_email ) ), $url );
+			}
+
+			printf( '<a href="%s" class="button">%s</a> ', esc_url( $url ), esc_html( $label ) );
 		}
 
 		if ( $needs_confirming ) {
@@ -137,8 +144,8 @@ final class UserPanel {
 			$this->tags->load_tags( $user_id );
 			$done = 'refreshed';
 		} elseif ( 'confirm' === $do ) {
-			$this->sync->confirm_email( $user_id );
-			$done = 'confirmed';
+			$address = isset( $_GET['address'] ) ? sanitize_key( wp_unslash( $_GET['address'] ) ) : '';
+			$done    = $this->sync->confirm_email( $user_id, $address ) ? 'confirmed' : 'changed';
 		}
 
 		wp_safe_redirect( add_query_arg( 'switchyard_user', $done, get_edit_user_link( $user_id ) ) );
@@ -154,6 +161,7 @@ final class UserPanel {
 			'pulled'    => array( 'success', __( 'User updated from the CRM.', 'switchyard-crm' ) ),
 			'refreshed' => array( 'success', __( 'Tags refreshed from the CRM.', 'switchyard-crm' ) ),
 			'confirmed' => array( 'success', __( 'Email confirmed. The user will be linked to their CRM contact shortly.', 'switchyard-crm' ) ),
+			'changed'   => array( 'error', __( 'The email address has changed since you opened the page, so it was not confirmed. Check the new address and try again.', 'switchyard-crm' ) ),
 			'failed'    => array( 'error', __( 'Nothing was sent to the CRM. Check the Logs tab for the reason.', 'switchyard-crm' ) ),
 		);
 

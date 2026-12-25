@@ -981,7 +981,7 @@ final class AdminPages {
 				break;
 
 			case 'confirm_emails':
-				$count  = Batch::queue_all( 'switchyard_confirm_user_email' );
+				$count  = Batch::queue_all( 'switchyard_confirm_user_email', true );
 				$notice = 'queued';
 				break;
 		}

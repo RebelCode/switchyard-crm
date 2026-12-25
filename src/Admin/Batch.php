@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Switchyard\Admin;
 
+use Switchyard\Sync\ContactResolver;
 use Switchyard\Sync\Queue;
 
 /**
@@ -16,14 +17,17 @@ final class Batch {
 
 	private const CHUNK = 500;
 
-	public static function queue_all( string $hook ): int {
+	/**
+	 * @param bool $with_email Also pass each job a hash of the user's address as it is now.
+	 */
+	public static function queue_all( string $hook, bool $with_email = false ): int {
 		$queued = 0;
 		$paged  = 1;
 
 		do {
-			$user_ids = get_users(
+			$users = get_users(
 				array(
-					'fields'  => 'ID',
+					'fields'  => array( 'ID', 'user_email' ),
 					'number'  => self::CHUNK,
 					'paged'   => $paged,
 					'orderby' => 'ID',
@@ -33,11 +37,17 @@ final class Batch {
 			// The hook is supplied by the caller and is always one of this
 			// plugin's own switchyard_-prefixed constants; it is never user input.
 			// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound
-			foreach ( $user_ids as $user_id ) {
+			foreach ( $users as $user ) {
+				$args = array( (int) $user->ID );
+
+				if ( $with_email ) {
+					$args[] = ContactResolver::email_hash( $user->user_email );
+				}
+
 				if ( function_exists( 'as_enqueue_async_action' ) ) {
-					as_enqueue_async_action( $hook, array( (int) $user_id ), Queue::GROUP );
+					as_enqueue_async_action( $hook, $args, Queue::GROUP );
 				} else {
-					do_action( $hook, (int) $user_id );
+					do_action( $hook, ...$args );
 				}
 
 				++$queued;
@@ -45,7 +55,7 @@ final class Batch {
 			// phpcs:enable WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound
 
 			++$paged;
-			$fetched = count( $user_ids );
+			$fetched = count( $users );
 		} while ( self::CHUNK === $fetched );
 
 		return $queued;
