@@ -52,7 +52,9 @@ final class GuestSync {
 	 * @return string|null The contact ID, or null when nothing was written.
 	 */
 	public function push( string $email, array $fields = array(), array $tags = array(), bool $update_existing = true ): ?string {
-		if ( ! is_email( $email ) ) {
+		// Stores put an address that ends in .invalid, which nobody can have, on the
+		// orders of someone who was erased.
+		if ( ! is_email( $email ) || str_ends_with( strtolower( $email ), '.invalid' ) ) {
 			return null;
 		}
 

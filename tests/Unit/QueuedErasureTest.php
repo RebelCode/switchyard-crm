@@ -221,6 +221,40 @@ final class QueuedErasureTest extends TestCase {
 		$this->assertStringNotContainsString( '555 0100', $this->queued() );
 	}
 
+	/** @return array<string, array{0: string}> */
+	public function anonymised_addresses(): array {
+		return array(
+			'woocommerce' => array( 'deleted@site.invalid' ),
+			'edd'         => array( '5d41402abc4b2a76b9719d911017c592@site.invalid' ),
+		);
+	}
+
+	/**
+	 * The store can have taken the address off an order that nothing links to the
+	 * person any more, so its jobs are still there.
+	 *
+	 * @dataProvider anonymised_addresses
+	 */
+	public function test_an_anonymised_order_creates_and_tags_no_contact( string $address ): void {
+		$this->shop->options['status_tags'] = array( 'completed' => array( '10' ) );
+		$this->queue( 'woo', 'guest' );
+		$this->queue( 'edd', 'guest' );
+
+		WC_Order::$stored[50]->email       = $address;
+		$this->shop->payments[70]['email'] = $address;
+
+		$this->assertCount( 3, $this->jobs->rows( 'pending' ) );
+		$this->run_jobs();
+		$this->assertStringNotContainsString( 'subscribers', implode( "\n", $this->sent ) );
+
+		$this->shop->move( 50, 'completed' );
+		$this->shop->edd_move( 70, 'on_hold' );
+		$this->shop->edd_move( 70, 'complete' );
+		$this->assertCount( 3, $this->jobs->rows( 'pending' ) );
+		$this->run_jobs();
+		$this->assertStringNotContainsString( 'subscribers', implode( "\n", $this->sent ) );
+	}
+
 	public function test_a_job_that_is_already_running_stops_before_its_next_request(): void {
 		$this->queue( 'profile', 'unconfirmed' );
 
