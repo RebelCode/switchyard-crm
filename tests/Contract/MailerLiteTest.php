@@ -88,6 +88,17 @@ final class MailerLiteTest extends ProviderContractTestCase {
 		$this->install_transport( $fixtures + $this->fixtures() );
 	}
 
+	public function test_looking_up_new_addresses_does_not_pause_the_crm(): void {
+		$this->answer( array( 'GET https://connect.mailerlite.com/api/subscribers/new' => 404 ) );
+		$provider = $this->provider();
+
+		for ( $i = 1; $i <= 6; $i++ ) {
+			$this->assertNull( $provider->get_contact_id( "new{$i}@example.com" ) );
+		}
+
+		$this->assertSame( '991', $provider->get_contact_id( '991' ) );
+	}
+
 	public function test_a_404_for_one_group_does_not_stop_the_others(): void {
 		$this->answer( array( 'DELETE https://connect.mailerlite.com/api/subscribers/991/groups/G1' => 404 ) );
 

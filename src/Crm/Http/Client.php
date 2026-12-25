@@ -184,7 +184,11 @@ final class Client {
 				continue;
 			}
 
-			$this->record_failure();
+			// A CRM that says it doesn't have a contact is working.
+			if ( 'GET' !== $method || 404 !== $response->status ) {
+				$this->record_failure();
+			}
+
 			$this->log_exchange( $method, $url, $body, $response, 'error' );
 
 			// to_exception() escapes the message it builds.
