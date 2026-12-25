@@ -46,7 +46,7 @@ final class Shop {
 	public array $held = array();
 
 	/** @param mixed $logger */
-	public function __construct( $logger ) {
+	public function __construct( $logger, bool $lists_only = false ) {
 		$this->crm            = new FakeCrm();
 		$this->crm->available = array(
 			'10' => 'Customer',
@@ -58,7 +58,7 @@ final class Shop {
 
 		$this->stub_functions();
 
-		$this->world = new World( $this->crm, $logger );
+		$this->world = new World( $lists_only ? new FakeListCrm( $this->crm ) : $this->crm, $logger );
 		$this->store = new WooCommerce(
 			$this->world->users,
 			$this->world->tags,
@@ -127,7 +127,8 @@ final class Shop {
 					WC_Order::$stored,
 					static fn ( WC_Order $order ): bool => $order->has_status( $query['status'] )
 						&& ! in_array( $order->id, $query['exclude'], true )
-						&& ( in_array( $order->email, $query['customer'], true ) || in_array( $order->user_id, $query['customer'], true ) )
+						&& ( ! isset( $query['customer'] ) || in_array( $order->email, $query['customer'], true ) || in_array( $order->user_id, $query['customer'], true ) )
+						&& ( ! isset( $query['meta_key'] ) || $order->get_meta( $query['meta_key'] ) === $query['meta_value'] )
 				)
 			)
 		);

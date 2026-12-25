@@ -342,9 +342,18 @@ final class TagEngine {
 		}
 
 		if ( $user_id > 0 ) {
-			$linked = $this->resolver->cached_id( $user_id ) === $contact_id;
+			$linked_id = $this->resolver->cached_id( $user_id );
 
-			$this->set_cache( $user_id, array_diff( $this->get_tags( $user_id ), $linked ? $tags['contact'] : $tags['user'] ) );
+			// The cache mirrors the user's own contact when the CRM can be read.
+			// Otherwise it is the only record of what the user was given.
+			$mirrors = $linked_id === $contact_id && $adapter->can_read_membership();
+
+			$this->set_cache( $user_id, array_diff( $this->get_tags( $user_id ), $mirrors ? $tags['contact'] : $tags['user'] ) );
+
+			// The contact they are linked to now may hold some of these tags itself.
+			if ( null !== $linked_id && $linked_id !== $contact_id ) {
+				$this->load_tags( $user_id );
+			}
 		}
 
 		return true;

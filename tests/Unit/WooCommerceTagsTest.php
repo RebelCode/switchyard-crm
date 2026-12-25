@@ -247,4 +247,149 @@ final class WooCommerceTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 		$this->assertSame( array( '10', '99' ), $this->shop->contact_tags( 'C1' ) );
 	}
+
+	public function test_a_guest_refund_untags_the_contact_that_was_tagged_after_the_billing_email_changes(): void {
+		$this->shop->crm->contacts['other@example.com'] = 'C2';
+		$this->shop->crm->tags['C2']                    = array( '10' );
+
+		$this->shop->checkout( 50, 0, 'guest@example.com', array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'N1' ) );
+
+		WC_Order::$stored[50]->email = 'other@example.com';
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array(), $this->shop->contact_tags( 'N1' ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C2' ) );
+	}
+
+	/** User 4 buys product 1 as first@example.com (C1), then moves to second@example.com (C2). */
+	private function buy_then_change_email(): void {
+		$this->shop->crm->contacts = array(
+			'first@example.com'  => 'C1',
+			'second@example.com' => 'C2',
+		);
+		$this->shop->crm->tags     = array(
+			'C1' => array( '99' ),
+			'C2' => array( '10' ),
+		);
+
+		$this->shop->user( 4, 'first@example.com' );
+		$this->shop->checkout( 50, 4, 'billing@example.com', array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->assertSame( array( '10', '99' ), $this->shop->contact_tags( 'C1' ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->users[4]->user_email = 'second@example.com';
+	}
+
+	public function test_a_refund_untags_the_contact_that_was_tagged_after_the_user_changes_email(): void {
+		$this->buy_then_change_email();
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C1' ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C2' ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_refund_leaves_the_tags_of_the_contact_the_user_is_linked_to_now(): void {
+		$this->buy_then_change_email();
+		$this->shop->world->users->confirm_email( 4 );
+		$this->assertSame( 'C2', $this->shop->world->resolver->cached_id( 4 ) );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C1' ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C2' ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_an_order_that_tagged_another_contact_does_not_keep_the_first_ones_tag(): void {
+		$this->buy_then_change_email();
+		$this->shop->crm->tags['C2'] = array();
+		$this->shop->checkout( 51, 4, 'billing@example.com', array( 1 ) );
+		$this->shop->move( 51, 'processing', true );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C1' ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C2' ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_paid_order_under_the_old_address_keeps_the_contacts_tag(): void {
+		$this->buy_then_change_email();
+		$this->shop->checkout( 51, 0, 'first@example.com', array( 1 ) );
+		$this->shop->move( 51, 'processing', true );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10', '99' ), $this->shop->contact_tags( 'C1' ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/**
+	 * @dataProvider crm_kinds
+	 */
+	public function test_a_refund_takes_the_tags_from_a_user_who_was_linked_after_buying( bool $lists_only ): void {
+		$this->use_crm( $lists_only );
+		$this->shop->user( 4, 'member@example.com' );
+		$this->shop->crm->contacts['member@example.com'] = 'C1';
+
+		$this->shop->checkout( 50, 4, 'member@example.com', array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->shop->world->users->confirm_email( 4 );
+		$this->shop->world->users->push( 4 );
+		$this->assertSame( 'C1', $this->shop->world->resolver->cached_id( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: bool}> */
+	public function crm_kinds(): array {
+		return array(
+			'tags'       => array( false ),
+			'lists only' => array( true ),
+		);
+	}
+
+	public function test_a_tag_the_contact_already_had_stays_with_a_user_linked_after_buying(): void {
+		$this->shop->user( 4, 'member@example.com' );
+		$this->shop->crm->contacts['member@example.com'] = 'C1';
+		$this->shop->crm->tags['C1']                     = array( '10' );
+
+		$this->shop->checkout( 50, 4, 'member@example.com', array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->shop->world->users->confirm_email( 4 );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C1' ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_linked_user_keeps_a_list_their_paid_guest_order_also_gives(): void {
+		$this->use_crm( true );
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->shop->checkout( 51, 0, 'buyer@example.com', array( 1 ) );
+		$this->shop->move( 51, 'processing', true );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	private function use_crm( bool $lists_only ): void {
+		$products = $this->shop->products;
+
+		$this->shop           = new Shop( $this->createMock( Logger::class ), $lists_only );
+		$this->shop->products = $products;
+		$this->shop->options  = array( 'remove_tags_on_refund' => true );
+	}
 }

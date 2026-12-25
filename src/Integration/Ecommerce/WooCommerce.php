@@ -40,6 +40,9 @@ final class WooCommerce extends AbstractIntegration {
 	/** The tags this order is responsible for, which is what a refund may take back. */
 	private const META_ADDED = '_switchyard_added_tags';
 
+	/** The contact those tags went to. The customer's email can change before a refund. */
+	private const META_CONTACT = '_switchyard_tagged_contact';
+
 	private const REVERSED_STATUSES = array( 'cancelled', 'refunded', 'failed' );
 
 	private ContactResolver $resolver;
@@ -333,13 +336,15 @@ final class WooCommerce extends AbstractIntegration {
 			// both, so whichever is refunded last removes it.
 			$tag_ids = $this->tag_ids( $tags );
 
-			foreach ( $this->customers( $order ) as $holder => $customer ) {
-				foreach ( $this->other_paid_orders( $order, $customer ) as $other ) {
+			foreach ( $this->other_paid_orders( $order, $contact_id ) as $holder => $others ) {
+				foreach ( $others as $other ) {
 					$added[ $holder ] = array_merge( $added[ $holder ], array_intersect( $tag_ids, $this->added_tags( $other )[ $holder ] ) );
 				}
 
 				$added[ $holder ] = array_values( array_unique( $added[ $holder ] ) );
 			}
+
+			$order->update_meta_data( self::META_CONTACT, $contact_id );
 		}
 
 		$order->update_meta_data( self::META_ADDED, $added );
@@ -355,82 +360,128 @@ final class WooCommerce extends AbstractIntegration {
 	private function withdraw_purchase_tags( WC_Order $order, bool $paid ): void {
 		$added    = $this->added_tags( $order );
 		$refunded = $paid ? $this->refunded_product_tags( $order ) : array();
-		$kept     = $added;
-		$remove   = $this->no_tags();
+		$kept     = $this->no_tags();
+		$remove   = $added;
 
-		foreach ( $this->customers( $order ) as $holder => $customer ) {
-			$due = $paid ? array_intersect( $added[ $holder ], $refunded ) : $added[ $holder ];
-
-			if ( empty( $due ) ) {
-				continue;
-			}
-
-			$kept[ $holder ] = array_values( array_diff( $added[ $holder ], $due ) );
-
-			foreach ( $this->other_paid_orders( $order, $customer ) as $other ) {
-				$owed = array_merge( $this->tag_ids( $this->tags_for_order( $other ) ), $this->added_tags( $other )[ $holder ] );
-				$due  = array_diff( $due, array_diff( $owed, $this->refunded_product_tags( $other ) ) );
-			}
-
-			$remove[ $holder ] = array_values( $due );
-		}
-
-		if ( $this->no_tags() !== $remove ) {
-			$user_id    = $order->get_user_id();
-			$contact_id = $user_id > 0
-				? $this->resolver->writable_contact( $user_id )
-				: $this->resolver->resolve_by_email( $order->get_billing_email() );
-
-			if ( null === $contact_id || ! $this->tags->remove_from_contact( $contact_id, $remove, $user_id ) ) {
-				return;
+		if ( $paid ) {
+			foreach ( $added as $holder => $tags ) {
+				$kept[ $holder ]   = array_values( array_diff( $tags, $refunded ) );
+				$remove[ $holder ] = array_values( array_intersect( $tags, $refunded ) );
 			}
 		}
 
-		if ( $kept !== $added ) {
-			$order->update_meta_data( self::META_ADDED, $kept );
-
-			if ( ! $paid ) {
-				$order->delete_meta_data( self::META_TAGGED );
-			}
-
-			$order->save();
+		if ( $kept === $added ) {
+			return;
 		}
+
+		$contact_id = $this->tagged_contact( $order );
+
+		if ( null === $contact_id ) {
+			return;
+		}
+
+		foreach ( $this->other_paid_orders( $order, $contact_id ) as $holder => $others ) {
+			foreach ( $others as $other ) {
+				$owed              = array_merge( $this->tag_ids( $this->tags_for_order( $other ) ), $this->added_tags( $other )[ $holder ] );
+				$remove[ $holder ] = array_values( array_diff( $remove[ $holder ], array_diff( $owed, $this->refunded_product_tags( $other ) ) ) );
+			}
+		}
+
+		if ( $this->no_tags() !== $remove && ! $this->tags->remove_from_contact( $contact_id, $remove, $order->get_user_id() ) ) {
+			return;
+		}
+
+		$order->update_meta_data( self::META_ADDED, $kept );
+
+		if ( ! $paid ) {
+			$order->delete_meta_data( self::META_TAGGED );
+		}
+
+		$order->save();
 	}
 
 	/**
-	 * Who the tags were given to, and how to find their orders. The two can
-	 * differ: a user with an unconfirmed email isn't linked to the contact that
-	 * has it, so guest orders under that email don't count as theirs.
-	 *
-	 * @return array{contact: list<int|string>, user?: list<int|string>}
+	 * The contact that got this order's tags. Only orders with no record of it
+	 * are looked up by email.
 	 */
-	private function customers( WC_Order $order ): array {
-		$user_id = $order->get_user_id();
+	private function tagged_contact( WC_Order $order ): ?string {
+		$contact_id = (string) $order->get_meta( self::META_CONTACT );
 
-		if ( $user_id <= 0 ) {
-			return array( 'contact' => array( $order->get_billing_email() ) );
+		if ( '' !== $contact_id ) {
+			return $contact_id;
 		}
 
-		$user = get_userdata( $user_id );
+		return $order->get_user_id() > 0
+			? $this->resolver->writable_contact( $order->get_user_id() )
+			: $this->resolver->resolve_by_email( $order->get_billing_email() );
+	}
+
+	/**
+	 * Other paid orders that count towards the contact's tags, and towards the
+	 * user's. The two can differ: a user with an unconfirmed email isn't linked
+	 * to the contact that has it, so guest orders under that email don't count
+	 * as theirs.
+	 *
+	 * @return array{contact: array<mixed>, user: array<mixed>} Order objects.
+	 */
+	private function other_paid_orders( WC_Order $order, string $contact_id ): array {
+		$user_id = $order->get_user_id();
+
+		if ( $user_id > 0 ) {
+			$user     = get_userdata( $user_id );
+			$customer = $user instanceof WP_User && '' !== $user->user_email ? array( $user_id, $user->user_email ) : array( $user_id );
+		} else {
+			$customer = array( $order->get_billing_email() );
+		}
+
+		// An order that tagged another contact says nothing about this one.
+		$by_customer = array_filter(
+			$this->paid_orders( $order, array( 'customer' => $customer ) ),
+			static fn ( WC_Order $other ): bool => in_array( (string) $other->get_meta( self::META_CONTACT ), array( '', $contact_id ), true )
+		);
+
+		// The contact's orders can also be under an address the customer no longer uses.
+		// phpcs:disable WordPress.DB.SlowDBQuery
+		$by_contact = $this->paid_orders(
+			$order,
+			array(
+				'meta_key'   => self::META_CONTACT,
+				'meta_value' => $contact_id,
+			)
+		);
+		// phpcs:enable WordPress.DB.SlowDBQuery
+
+		$contact_orders = array_merge( $by_customer, $by_contact );
+
+		if ( $user_id <= 0 ) {
+			return array(
+				'contact' => $contact_orders,
+				'user'    => array(),
+			);
+		}
+
+		$linked = $this->resolver->cached_id( $user_id ) === $contact_id;
 
 		return array(
-			'contact' => $user instanceof WP_User && '' !== $user->user_email ? array( $user_id, $user->user_email ) : array( $user_id ),
-			'user'    => array( $user_id ),
+			'contact' => $contact_orders,
+			'user'    => array_merge( $this->paid_orders( $order, array( 'customer' => array( $user_id ) ) ), $linked ? $contact_orders : array() ),
 		);
 	}
 
 	/**
-	 * @param list<int|string> $customer User ID, email address, or both.
+	 * @param array<string, mixed> $query
 	 * @return array<mixed> Order objects.
 	 */
-	private function other_paid_orders( WC_Order $order, array $customer ): array {
+	private function paid_orders( WC_Order $order, array $query ): array {
 		$orders = wc_get_orders(
-			array(
-				'type'     => 'shop_order',
-				'customer' => $customer,
-				'status'   => wc_get_is_paid_statuses(),
-				'exclude'  => array( $order->get_id() ),
-				'limit'    => -1,
+			array_merge(
+				$query,
+				array(
+					'type'    => 'shop_order',
+					'status'  => wc_get_is_paid_statuses(),
+					'exclude' => array( $order->get_id() ),
+					'limit'   => -1,
+				)
 			)
 		);
 
