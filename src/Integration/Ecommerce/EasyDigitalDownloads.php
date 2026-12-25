@@ -31,6 +31,9 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 
 	public const HOOK_SETTLE_USER = 'switchyard_settle_edd_user';
 
+	/** The user EDD put a payment on without them having shown it is theirs. */
+	private const META_UNPROVEN = '_switchyard_unproven_user';
+
 	private const PAID_STATUSES = array( 'publish', 'complete', 'completed', 'partially_refunded', 'edd_subscription' );
 
 	private const REVERSED_STATUSES = array( 'refunded', 'revoked', 'failed', 'abandoned', 'cancelled' );
@@ -174,8 +177,21 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 			function () use ( $user_id ): void {
 				$user = get_userdata( $user_id );
 
-				if ( $user instanceof WP_User ) {
-					$this->store_customer_stats( $user_id, $user->user_email );
+				if ( ! $user instanceof WP_User ) {
+					return;
+				}
+
+				$this->store_customer_stats( $user_id, $user->user_email );
+
+				// The account can have had another address when EDD put a payment on it,
+				// so only those made with the one it has now are proven. This can't wait
+				// for the job, by when the address can have changed again.
+				foreach ( $this->payments_with( 'user_id', '_edd_payment_user_id', $user_id ) as $payment_id ) {
+					if ( ! $this->is_tagged_for( $payment_id, $user_id ) ) {
+						$proven = 0 === strcasecmp( (string) edd_get_payment_user_email( $payment_id ), $user->user_email );
+
+						$this->save_purchase_meta( $payment_id, array( self::META_UNPROVEN => $proven ? 0 : $user_id ) );
+					}
 				}
 
 				$this->queue->dispatch( self::HOOK_SETTLE_USER, array( $user_id ) );
@@ -217,18 +233,25 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	 *
 	 * EDD can put a guest's payment on whichever account has the address they
 	 * typed, and has that account verify it before it shows them anything. Until
-	 * then it is a guest's, unless it was tagged as the account's own before.
+	 * then it is a guest's, unless it was tagged as the account's own before. It
+	 * stays a guest's when the account verified another address.
 	 */
 	private function buyer_id( int $payment_id ): int {
 		$user_id = max( 0, (int) edd_get_payment_user_id( $payment_id ) );
 
-		if ( $user_id <= 0 || ! function_exists( 'edd_user_pending_verification' ) || ! edd_user_pending_verification( $user_id ) ) {
+		if ( $user_id <= 0 || $this->is_tagged_for( $payment_id, $user_id ) ) {
 			return $user_id;
 		}
 
+		$pending = function_exists( 'edd_user_pending_verification' ) && edd_user_pending_verification( $user_id );
+
+		return $pending || (int) edd_get_payment_meta( $payment_id, self::META_UNPROVEN, true ) === $user_id ? 0 : $user_id;
+	}
+
+	private function is_tagged_for( int $payment_id, int $user_id ): bool {
 		$record = edd_get_payment_meta( $payment_id, PurchaseTags::META_RECORD, true );
 
-		return is_array( $record ) && isset( $record['users'][ $user_id ] ) ? $user_id : 0;
+		return is_array( $record ) && isset( $record['users'][ $user_id ] );
 	}
 
 	/**
@@ -299,64 +322,80 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	}
 
 	public function purchase_ids( int $user_id, array $emails, string $contact_id ): array {
-		// EDD 3's order columns, and the legacy payment meta that holds the same.
-		$matches = array(
-			array( 'user_id', '_edd_payment_user_id', $user_id > 0 ? $user_id : '' ),
-			array( '', PurchaseTags::META_CONTACT, $contact_id ),
-		);
-		$ids     = array();
+		$ids = array();
+
+		if ( $user_id > 0 ) {
+			foreach ( $this->payments_with( 'user_id', '_edd_payment_user_id', $user_id ) as $id ) {
+				$purchase = $this->purchase( $id );
+
+				if ( null !== $purchase && $purchase->user_id === $user_id ) {
+					$ids[] = $id;
+				}
+			}
+		}
 
 		foreach ( $emails as $email ) {
-			$matches[] = array( 'email', '_edd_payment_user_email', $email );
+			$ids = array_merge( $ids, $this->payments_with( 'email', '_edd_payment_user_email', $email ) );
 		}
 
-		foreach ( $matches as list( $column, $meta_key, $value ) ) {
-			if ( '' === $value ) {
-				continue;
-			}
-
-			$by_meta = array(
-				// phpcs:ignore WordPress.DB.SlowDBQuery
-				'meta_query' => array(
-					array(
-						'key'   => $meta_key,
-						'value' => $value,
-					),
-				),
-			);
-
-			if ( function_exists( 'edd_get_orders' ) ) {
-				$orders = edd_get_orders(
-					array_merge(
-						'' !== $column ? array( $column => $value ) : $by_meta,
-						array(
-							'type'   => 'sale',
-							'number' => 9999,
-						)
-					)
-				);
-
-				foreach ( $orders as $order ) {
-					$ids[] = (int) $order->id;
-				}
-			} else {
-				$found = get_posts(
-					array_merge(
-						$by_meta,
-						array(
-							'post_type'   => 'edd_payment',
-							'post_status' => 'any',
-							'numberposts' => -1,
-							'fields'      => 'ids',
-						)
-					)
-				);
-
-				$ids = array_merge( $ids, array_map( 'intval', $found ) );
-			}
-		}
+		$ids = array_merge( $ids, $this->payments_with( '', PurchaseTags::META_CONTACT, $contact_id ) );
 
 		return array_values( array_unique( $ids ) );
+	}
+
+	/**
+	 * @param string     $column   EDD 3's order column, empty when there is none.
+	 * @param string     $meta_key The payment meta that holds the same.
+	 * @param int|string $value
+	 * @return list<int>
+	 */
+	private function payments_with( string $column, string $meta_key, $value ): array {
+		if ( '' === $value ) {
+			return array();
+		}
+
+		$by_meta = array(
+			// phpcs:ignore WordPress.DB.SlowDBQuery
+			'meta_query' => array(
+				array(
+					'key'   => $meta_key,
+					'value' => $value,
+				),
+			),
+		);
+
+		if ( ! function_exists( 'edd_get_orders' ) ) {
+			$found = get_posts(
+				array_merge(
+					$by_meta,
+					array(
+						'post_type'   => 'edd_payment',
+						'post_status' => 'any',
+						'numberposts' => -1,
+						'fields'      => 'ids',
+					)
+				)
+			);
+
+			return array_values( array_map( 'intval', $found ) );
+		}
+
+		$ids    = array();
+		$orders = edd_get_orders(
+			array_merge(
+				'' !== $column ? array( $column => $value ) : $by_meta,
+				array(
+					'type'   => 'sale',
+					'number' => 9999,
+				)
+			)
+		);
+
+		foreach ( $orders as $order ) {
+			$ids[] = (int) $order->id;
+		}
+
+		return $ids;
 	}
 
 	public function purchase_tags( int $order_id ): array {

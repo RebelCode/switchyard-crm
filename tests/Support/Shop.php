@@ -370,7 +370,7 @@ final class Shop {
 		unset( $this->user_meta[ $user_id ]['_edd_pending_verification'] );
 
 		foreach ( $this->payments as $id => $payment ) {
-			if ( 0 === $payment['user_id'] && $payment['email'] === $this->users[ $user_id ]->user_email ) {
+			if ( 0 === $payment['user_id'] && 0 === strcasecmp( $payment['email'], $this->users[ $user_id ]->user_email ) ) {
 				$this->payments[ $id ]['user_id'] = $user_id;
 			}
 		}

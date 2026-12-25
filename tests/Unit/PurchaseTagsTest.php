@@ -148,6 +148,81 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 	}
 
+	/**
+	 * EDD's link verifies whichever address the account has by then, and leaves
+	 * the payments it already attached where they are.
+	 *
+	 * @dataProvider crm_kinds
+	 */
+	public function test_an_account_that_verifies_another_address_gets_nothing_from_payments_it_did_not_make( bool $lists_only ): void {
+		$this->open_shop( $lists_only );
+		$this->shop->options['refund_tags'] = array( '99' );
+		$this->pending_account();
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->edd_checkout( 72, 4, 'buyer@example.com', array( 1 ) );
+
+		$this->shop->users[4]->user_email = 'other@example.com';
+		$this->shop->hold_jobs            = true;
+		$this->shop->edd_verify( 4 );
+		$this->shop->users[4]->user_email = 'buyer@example.com';
+		$this->shop->run_held_jobs();
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_move( 70, 'revoked' );
+		$this->shop->edd_move( 70, 'complete' );
+		$this->shop->edd_move( 72, 'complete' );
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10', '20', '99' ), $this->shop->contact_tags( 'C1' ) );
+	}
+
+	public function test_a_payment_counts_once_the_account_verifies_the_address_it_was_made_with(): void {
+		$this->pending_account();
+		$this->shop->edd_buy( 70, 4, 'Buyer@Example.com', array( 2 ) );
+
+		$this->shop->users[4]->user_email = 'other@example.com';
+		$this->shop->edd_verify( 4 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+
+		$this->shop->users[4]->user_email = 'buyer@example.com';
+		$this->shop->edd_set_pending( 4 );
+		$this->shop->edd_verify( 4 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_verified_account_keeps_getting_tags_for_payments_with_another_billing_address(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'billing@example.com', array( 2 ) );
+		$this->shop->edd_set_pending( 4 );
+		$this->shop->edd_verify( 4 );
+		$this->shop->edd_buy( 71, 4, 'billing@example.com', array( 1 ) );
+		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_move( 70, 'revoked' );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_move( 70, 'complete' );
+		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_an_account_cannot_keep_a_tag_because_of_a_payment_that_is_not_its_own(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->edd_set_pending( 4 );
+
+		// Paid, but its tags are still queued.
+		$this->shop->hold_jobs = true;
+		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->hold_jobs = false;
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+
+		$this->shop->run_held_jobs();
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
 	public function test_a_verified_account_gets_nothing_from_a_refunded_payment(): void {
 		$this->pending_account();
 		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
