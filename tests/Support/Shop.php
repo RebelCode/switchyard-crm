@@ -164,6 +164,7 @@ final class Shop {
 		Functions\when( 'edd_get_payment_user_id' )->alias( $field( 'user_id' ) );
 		Functions\when( 'edd_get_payment_user_email' )->alias( $field( 'email' ) );
 		Functions\when( 'edd_get_payment_meta_user_info' )->justReturn( array() );
+		Functions\when( 'edd_user_pending_verification' )->alias( fn ( int $id ): bool => ! empty( $this->user_meta[ $id ]['_edd_pending_verification'] ) );
 		Functions\when( 'edd_get_payment_completed_date' )->alias( $field( 'completed' ) );
 		Functions\when( 'edd_get_payment_amount' )->justReturn( 10 );
 		Functions\when( 'edd_get_payment_currency_code' )->justReturn( 'EUR' );
@@ -221,6 +222,7 @@ final class Shop {
 			'switchyard_sync_order_contact'   => array( $this->store, 'sync_order_contact' ),
 			'switchyard_sync_payment'         => array( $this->edd, 'sync_payment' ),
 			'switchyard_settle_payment_tags'  => array( $this->edd, 'settle_payment_tags' ),
+			'switchyard_settle_edd_user'      => array( $this->edd, 'settle_user_payments' ),
 			'switchyard_apply_tags_async'     => array( $this->world->users, 'apply_tags_creating_contact' ),
 			'switchyard_remove_tags_async'    => array( $this->world->tags, 'remove_tags' ),
 			'switchyard_moving_kept_tags'     => array( $this->world->purchases, 'on_kept_tags_moving' ),
@@ -355,6 +357,26 @@ final class Shop {
 	private function edd_status_changed( int $id, string $to, string $from ): void {
 		if ( method_exists( $this->edd, 'on_status_changed' ) ) {
 			$this->edd->on_status_changed( $id, $to, $from );
+		}
+	}
+
+	/** Someone registers with an address that has orders, or a guest uses the address of an account. */
+	public function edd_set_pending( int $user_id ): void {
+		$this->user_meta[ $user_id ]['_edd_pending_verification'] = '1';
+	}
+
+	/** Like EDD, it hands the user the guest orders under their address before the hook reaches the plugin. */
+	public function edd_verify( int $user_id ): void {
+		unset( $this->user_meta[ $user_id ]['_edd_pending_verification'] );
+
+		foreach ( $this->payments as $id => $payment ) {
+			if ( 0 === $payment['user_id'] && $payment['email'] === $this->users[ $user_id ]->user_email ) {
+				$this->payments[ $id ]['user_id'] = $user_id;
+			}
+		}
+
+		if ( method_exists( $this->edd, 'on_user_verified' ) ) {
+			$this->edd->on_user_verified( $user_id );
 		}
 	}
 

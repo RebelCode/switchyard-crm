@@ -15,6 +15,7 @@ use Switchyard\Sync\GuestSync;
 use Switchyard\Sync\Queue;
 use Switchyard\Sync\TagEngine;
 use Switchyard\Sync\UserSync;
+use WP_User;
 
 /**
  * Easy Digital Downloads.
@@ -27,6 +28,8 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	public const HOOK_SYNC_PAYMENT = 'switchyard_sync_payment';
 
 	public const HOOK_SETTLE_TAGS = 'switchyard_settle_payment_tags';
+
+	public const HOOK_SETTLE_USER = 'switchyard_settle_edd_user';
 
 	private const PAID_STATUSES = array( 'publish', 'complete', 'completed', 'partially_refunded', 'edd_subscription' );
 
@@ -61,8 +64,13 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 		add_action( 'edd_complete_purchase', array( $this, 'on_complete' ), 20 );
 		add_action( 'edd_update_payment_status', array( $this, 'on_status_changed' ), 20, 3 );
 		add_action( 'edd_post_refund_payment', array( $this, 'on_refund' ), 20 );
+
+		// EDD hands the user the guest orders under their address at 10.
+		add_action( 'edd_post_set_user_to_active', array( $this, 'on_user_verified' ), 20 );
+
 		add_action( self::HOOK_SYNC_PAYMENT, array( $this, 'sync_payment' ) );
 		add_action( self::HOOK_SETTLE_TAGS, array( $this, 'settle_payment_tags' ) );
+		add_action( self::HOOK_SETTLE_USER, array( $this, 'settle_user_payments' ) );
 		add_filter( 'switchyard_wp_fields', array( $this, 'add_fields' ) );
 	}
 
@@ -89,7 +97,7 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 					return;
 				}
 
-				$user_id = (int) edd_get_payment_user_id( $payment_id );
+				$user_id = $this->buyer_id( $payment_id );
 
 				if ( $user_id > 0 ) {
 					$this->store_customer_stats( $user_id, $email );
@@ -142,7 +150,7 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 			function () use ( $payment ): void {
 				$payment_id = is_object( $payment ) && isset( $payment->ID ) ? (int) $payment->ID : (int) $payment;
 
-				$user_id = (int) edd_get_payment_user_id( $payment_id );
+				$user_id = $this->buyer_id( $payment_id );
 				$options = $this->options();
 
 				$refund_tags = $options['refund_tags'] ?? array();
@@ -153,6 +161,35 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 				}
 
 				$this->queue->dispatch( self::HOOK_SETTLE_TAGS, array( $payment_id ) );
+			}
+		);
+	}
+
+	/**
+	 * The user has followed the link EDD sent to their address, or an
+	 * administrator vouched for them.
+	 */
+	public function on_user_verified( int $user_id ): void {
+		$this->guard(
+			function () use ( $user_id ): void {
+				$user = get_userdata( $user_id );
+
+				if ( $user instanceof WP_User ) {
+					$this->store_customer_stats( $user_id, $user->user_email );
+				}
+
+				$this->queue->dispatch( self::HOOK_SETTLE_USER, array( $user_id ) );
+			}
+		);
+	}
+
+	public function settle_user_payments( int $user_id ): void {
+		$this->guard(
+			function () use ( $user_id ): void {
+				foreach ( $this->purchase_ids( $user_id, array(), '' ) as $payment_id ) {
+					$this->settle_payment_tags( $payment_id );
+					$this->purchases->give_to_user( $this, $payment_id );
+				}
 			}
 		);
 	}
@@ -176,6 +213,25 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	}
 
 	/**
+	 * The account a payment belongs to, or 0 for a guest.
+	 *
+	 * EDD can put a guest's payment on whichever account has the address they
+	 * typed, and has that account verify it before it shows them anything. Until
+	 * then it is a guest's, unless it was tagged as the account's own before.
+	 */
+	private function buyer_id( int $payment_id ): int {
+		$user_id = max( 0, (int) edd_get_payment_user_id( $payment_id ) );
+
+		if ( $user_id <= 0 || ! function_exists( 'edd_user_pending_verification' ) || ! edd_user_pending_verification( $user_id ) ) {
+			return $user_id;
+		}
+
+		$record = edd_get_payment_meta( $payment_id, PurchaseTags::META_RECORD, true );
+
+		return is_array( $record ) && isset( $record['users'][ $user_id ] ) ? $user_id : 0;
+	}
+
+	/**
 	 * @param callable(): ?string $find_contact
 	 */
 	private function settle( int $payment_id, callable $find_contact ): void {
@@ -183,7 +239,7 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	}
 
 	private function push_contact( int $payment_id ): ?string {
-		$user_id = (int) edd_get_payment_user_id( $payment_id );
+		$user_id = $this->buyer_id( $payment_id );
 		$email   = (string) edd_get_payment_user_email( $payment_id );
 
 		if ( $user_id > 0 ) {
@@ -210,7 +266,7 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 		$record = edd_get_payment_meta( $order_id, PurchaseTags::META_RECORD, true );
 
 		$purchase           = new Purchase( $this, $order_id );
-		$purchase->user_id  = max( 0, (int) edd_get_payment_user_id( $order_id ) );
+		$purchase->user_id  = $this->buyer_id( $order_id );
 		$purchase->email    = (string) edd_get_payment_user_email( $order_id );
 		$purchase->paid     = in_array( $status, self::PAID_STATUSES, true );
 		$purchase->reversed = in_array( $status, self::REVERSED_STATUSES, true );
@@ -218,6 +274,11 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 
 		// Earlier versions gave the tags on completion and kept no record of them.
 		$purchase->legacy = ! is_array( $record ) && ! empty( edd_get_payment_completed_date( $order_id ) );
+
+		// They tagged the account whether it was verified or not, so it can still lose them.
+		if ( $purchase->legacy ) {
+			$purchase->user_id = max( 0, (int) edd_get_payment_user_id( $order_id ) );
+		}
 
 		// Only EDD 3 can refund part of a payment.
 		if ( function_exists( 'edd_get_order_items' ) ) {

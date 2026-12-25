@@ -215,13 +215,7 @@ final class PurchaseTags {
 			}
 
 			if ( $purchase->user_id > 0 ) {
-				$user            = (string) $purchase->user_id;
-				$record['users'] = $this->merge( $record['users'], $user, $added['user'] );
-
-				foreach ( $this->others( $purchase, 'users', $user ) as $other ) {
-					$shared          = $this->record( $other )['users'][ $user ] ?? array();
-					$record['users'] = $this->merge( $record['users'], $user, array_intersect( $given, $shared ) );
-				}
+				$record['users'] = $this->merge_user( $purchase, $record['users'], $given, $added['user'] );
 			}
 		}
 
@@ -230,6 +224,58 @@ final class PurchaseTags {
 		$record['items']  = $lines['items'];
 
 		$this->save( $purchase, $record );
+	}
+
+	/**
+	 * Gives the user the tags of an order that was tagged as a guest's, now that
+	 * it has turned out to be theirs.
+	 */
+	public function give_to_user( OrderStore $store, int $order_id ): void {
+		$purchase = $store->purchase( $order_id );
+
+		if ( null === $purchase || $purchase->user_id <= 0 ) {
+			return;
+		}
+
+		$record = $this->record( $purchase );
+		$given  = $this->tag_ids( $this->given( $purchase ) );
+
+		if ( ! $record['tagged'] || '' === $record['contact'] || isset( $record['users'][ $purchase->user_id ] ) || empty( $given ) ) {
+			return;
+		}
+
+		$added = $this->tags->apply_to_contact( $record['contact'], $given, $purchase->user_id );
+
+		if ( null === $added ) {
+			return;
+		}
+
+		$record             = $this->record( $store->purchase( $order_id ) ?? $purchase );
+		$record['contacts'] = $this->merge( $record['contacts'], $record['contact'], $added['contact'] );
+		$record['users']    = $this->merge_user( $purchase, $record['users'], $given, $added['user'] );
+
+		$this->save( $purchase, $record );
+	}
+
+	/**
+	 * Makes an order answer for the tags that were new to its user, and for those
+	 * they only had from their other orders.
+	 *
+	 * @param array<array-key, list<string>> $users
+	 * @param list<string>                   $given Tag IDs the order gives.
+	 * @param list<string>                   $added Those the user didn't have.
+	 * @return array<array-key, list<string>>
+	 */
+	private function merge_user( Purchase $purchase, array $users, array $given, array $added ): array {
+		$user  = (string) $purchase->user_id;
+		$users = $this->merge( $users, $user, $added );
+
+		foreach ( $this->others( $purchase, 'users', $user ) as $other ) {
+			$shared = $this->record( $other )['users'][ $user ] ?? array();
+			$users  = $this->merge( $users, $user, array_intersect( $given, $shared ) );
+		}
+
+		return $users;
 	}
 
 	/**

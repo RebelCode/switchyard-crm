@@ -90,6 +90,100 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->contact_tags( 'N1' ) );
 	}
 
+	/** Someone who registered with the buyer's address, and hasn't shown EDD that it is theirs. */
+	private function pending_account(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_set_pending( 4 );
+		$this->shop->crm->contacts['buyer@example.com'] = 'C1';
+		$this->shop->crm->tags['C1']                    = array( '99' );
+	}
+
+	/**
+	 * @dataProvider crm_kinds
+	 */
+	public function test_an_edd_payment_gives_an_account_awaiting_verification_nothing( bool $lists_only ): void {
+		$this->open_shop( $lists_only );
+		$this->shop->options['refund_tags'] = array( '99' );
+		$this->pending_account();
+
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20', '99' ), $this->shop->contact_tags( 'C1' ) );
+
+		$this->shop->edd_move( 70, 'revoked' );
+		$this->shop->edd_move( 70, 'complete' );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: bool, 1: int}> */
+	public function attached_orders(): array {
+		return array(
+			'tags, attached at checkout'      => array( false, 4 ),
+			'tags, attached on verification'  => array( false, 0 ),
+			'lists, attached at checkout'     => array( true, 4 ),
+			'lists, attached on verification' => array( true, 0 ),
+		);
+	}
+
+	/**
+	 * @dataProvider attached_orders
+	 */
+	public function test_an_account_gets_its_edd_tags_once_verified_and_loses_them_on_a_refund( bool $lists_only, int $attached_to ): void {
+		$this->open_shop( $lists_only );
+		$this->pending_account();
+		$this->shop->edd_buy( 70, $attached_to, 'buyer@example.com', array( 2 ) );
+		$this->shop->edd_buy( 71, $attached_to, 'buyer@example.com', array( 1, 2 ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_verify( 4 );
+		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_verified_account_gets_nothing_from_a_refunded_payment(): void {
+		$this->pending_account();
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->edd_refund( 70 );
+
+		$this->shop->edd_verify( 4 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C1' ) );
+	}
+
+	public function test_an_account_that_awaits_verification_again_keeps_and_loses_its_own_tags(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->edd_set_pending( 4 );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_payment_an_earlier_version_tagged_an_unverified_account_for_is_still_taken_back(): void {
+		$this->pending_account();
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->payments[70]['meta']           = array();
+		$this->shop->user_meta[4]['switchyard_tags'] = array( '20' );
+
+		$this->shop->edd_refund( 70 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C1' ) );
+	}
+
 	public function test_a_partial_edd_refund_only_removes_the_refunded_downloads_tags(): void {
 		$this->shop->linked_user( 4, 'buyer@example.com' );
 		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1, 2 ) );
