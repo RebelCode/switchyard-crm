@@ -1015,6 +1015,40 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->contact_tags( 'M2' ) );
 	}
 
+	public function test_a_refund_after_two_merges_leaves_a_tag_another_order_gives(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->world->resolver->confirm_email( 4 );
+		$this->buy( 50, 4, 2 );
+
+		$this->shop->crm->merge_contact( 'C4', 'M1' );
+		$this->shop->world->resolver->store_id( 4, 'M1' );
+		$this->buy( 51, 0, 2 );
+		$this->shop->crm->merge_contact( 'M1', 'M2' );
+
+		$this->shop->refund( 50 );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'M2' ) );
+
+		$this->shop->refund( 51 );
+		$this->assertSame( array(), $this->shop->contact_tags( 'M2' ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_refund_after_a_merge_links_a_confirmed_user_to_the_contact_that_is_left(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->world->resolver->confirm_email( 4 );
+		$this->buy( 50, 4, 2 );
+		$this->shop->edd_buy( 70, 0, 'buyer@example.com', array( 1 ) );
+		$this->shop->world->tags->load_tags( 4 );
+		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->crm->merge_contact( 'C4', 'M1' );
+		$this->shop->refund( 50 );
+		$this->assertSame( 'M1', $this->shop->world->resolver->cached_id( 4 ) );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
 	public function test_a_refund_is_not_settled_while_the_crm_finds_a_contact_it_no_longer_has(): void {
 		$this->shop->edd_buy( 70, 0, 'guest@example.com', array( 1 ) );
 		$this->shop->crm->tags['C9'] = array( '99' );

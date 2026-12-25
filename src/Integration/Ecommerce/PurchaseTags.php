@@ -336,7 +336,8 @@ final class PurchaseTags {
 						return;
 					}
 
-					$removed = null === $current ? true : $this->remove( $purchase, $kind, $current, $this->hand_over( $purchase, $kind, $current, $orphan ) );
+					$orphan  = null === $current ? array() : $this->hand_over( $purchase, $kind, $current, $orphan );
+					$removed = null === $current ? true : $this->remove( $purchase, $kind, $current, $orphan );
 					$gone    = (string) $current;
 				}
 
@@ -404,15 +405,22 @@ final class PurchaseTags {
 		$own       = $user_id > 0 ? $this->email_of( $user_id ) : '';
 		$confirmed = $user_id > 0 && $this->resolver->email_confirmed( $user_id );
 		$current   = null;
+		$found     = '';
 
 		foreach ( array_unique( array_filter( array( $purchase->email, $own ) ) ) as $email ) {
 			if ( null === $current && ( ContactResolver::email_hash( $email ) === $hash || ( $confirmed && $email === $own ) ) ) {
 				$current = $this->resolver->lookup( $email );
+				$found   = $email;
 			}
 		}
 
 		if ( $linked === $gone || ( $user_id > 0 && $this->resolver->provisional_id( $user_id ) === $gone ) ) {
 			$this->resolver->forget( $user_id );
+
+			// Left without a link, the user would keep the tags of the old contact.
+			if ( null !== $current && $confirmed && $own === $found ) {
+				$this->resolver->store_id( $user_id, $current );
+			}
 		}
 
 		return $current;
