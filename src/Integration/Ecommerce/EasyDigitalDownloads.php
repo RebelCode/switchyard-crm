@@ -381,9 +381,7 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 
 		if ( $user_id > 0 ) {
 			foreach ( $this->payments_with( 'user_id', '_edd_payment_user_id', $user_id ) as $id ) {
-				$purchase = $this->purchase( $id );
-
-				if ( null !== $purchase && $purchase->user_id === $user_id ) {
+				if ( $this->buyer_id( $id ) === $user_id ) {
 					$ids[] = $id;
 				}
 			}

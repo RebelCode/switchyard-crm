@@ -378,6 +378,36 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
 	}
 
+	/** @return array<string, array{0: bool, 1: list<string>}> */
+	public function confirmations(): array {
+		return array(
+			'address confirmed'     => array( true, array( '20' ) ),
+			'address not confirmed' => array( false, array() ),
+		);
+	}
+
+	/**
+	 * Nothing tells who made it, and EDD can have attached it to the account since.
+	 *
+	 * @dataProvider confirmations
+	 *
+	 * @param list<string> $left
+	 */
+	public function test_a_payment_from_an_earlier_version_only_keeps_a_tag_for_a_confirmed_address( bool $confirmed, array $left ): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ), 0 );
+		$this->shop->payments[70]['meta'] = array();
+
+		if ( $confirmed ) {
+			$this->shop->world->users->confirm_email( 4 );
+		}
+
+		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->edd_refund( 71 );
+
+		$this->assertSame( $left, $this->shop->user_tags( 4 ) );
+	}
+
 	public function test_a_payment_an_earlier_version_tagged_an_account_for_stays_theirs(): void {
 		$this->shop->linked_user( 4, 'buyer@example.com' );
 		$this->shop->edd_buy( 70, 4, 'billing@example.com', array( 2 ) );
