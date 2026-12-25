@@ -580,10 +580,15 @@ final class PurchaseTags {
 		$tags    = $this->tag_ids( $tags['all'] );
 		$adapter = $this->tags->adapter();
 
+		// A list can't be read back, and a guest's contact that is linked to a user
+		// can have the tags from anywhere.
+		$known = null !== $adapter && $adapter->can_read_membership()
+			&& ( $purchase->user_id > 0 || null === $this->resolver->user_for_contact( $contact_id ) );
+
 		$record['tagged']   = true;
 		$record['contact']  = $contact_id;
 		$record['address']  = $this->address_hash( $purchase, $contact_id );
-		$record['contacts'] = array( $contact_id => null !== $adapter && $adapter->can_read_membership() ? $tags : array() );
+		$record['contacts'] = array( $contact_id => $known ? $tags : array() );
 		$record['users']    = $purchase->user_id > 0 ? array( $purchase->user_id => $tags ) : array();
 
 		return $record;

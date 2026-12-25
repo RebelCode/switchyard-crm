@@ -602,6 +602,43 @@ final class PurchaseTagsTest extends TestCase {
 	}
 
 	/** @return array<string, array{0: bool, 1: bool}> */
+	public function guest_orders_from_an_earlier_version(): array {
+		return array(
+			'WooCommerce, linked contact'   => array( false, true ),
+			'WooCommerce, nobody\'s contact' => array( false, false ),
+			'EDD, linked contact'           => array( true, true ),
+			'EDD, nobody\'s contact'         => array( true, false ),
+		);
+	}
+
+	/**
+	 * Nothing says whether the user has the tag from the order or some other way.
+	 *
+	 * @dataProvider guest_orders_from_an_earlier_version
+	 */
+	public function test_a_guest_order_from_an_earlier_version_takes_nothing_from_a_linked_user( bool $edd, bool $linked ): void {
+		if ( $linked ) {
+			$this->shop->linked_user( 4, 'buyer@example.com', array( '20' ) );
+		} else {
+			$this->shop->crm->contacts['buyer@example.com'] = 'C4';
+			$this->shop->crm->tags['C4']                    = array( '20' );
+		}
+
+		if ( $edd ) {
+			$this->shop->edd_buy( 70, 0, 'buyer@example.com', array( 2 ) );
+			$this->shop->payments[70]['meta'] = array();
+			$this->shop->edd_refund( 70 );
+		} else {
+			$this->buy( 50, 0, 2 );
+			WC_Order::$stored[50]->meta = array( '_switchyard_synced' => 1 );
+			$this->shop->refund( 50 );
+		}
+
+		$this->assertSame( $linked ? array( '20' ) : array(), $this->shop->contact_tags( 'C4' ) );
+		$this->assertSame( $linked ? array( '20' ) : array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: bool, 1: bool}> */
 	public function addresses(): array {
 		return array(
 			'WooCommerce, not confirmed' => array( false, false ),
