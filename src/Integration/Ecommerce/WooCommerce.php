@@ -338,8 +338,10 @@ final class WooCommerce extends AbstractIntegration implements OrderStore {
 		$purchase->reversed = $order->has_status( self::REVERSED_STATUSES );
 		$purchase->record   = is_array( $record ) ? $record : array();
 
-		// Earlier versions gave the tags at checkout and kept no record of them.
-		$purchase->legacy = ! is_array( $record ) && $order->get_meta( self::META_SYNCED ) && null !== $order->get_date_paid();
+		// Earlier versions gave the tags at checkout and kept no record of them. A
+		// cash on delivery order has no payment date until it is completed.
+		$purchase->legacy = ! is_array( $record ) && $order->get_meta( self::META_SYNCED )
+			&& ( null !== $order->get_date_paid() || $order->is_paid() || $order->has_status( 'refunded' ) );
 
 		foreach ( $order->get_items() as $item ) {
 			$quantity = abs( $order->get_qty_refunded_for_item( $item->get_id() ) );

@@ -231,6 +231,41 @@ final class WooCommerceTagsTest extends TestCase {
 		$this->assertSame( array( '99' ), $this->shop->user_tags( 4 ) );
 	}
 
+	/** @return array<string, array{0: string}> */
+	public function unpaid_on_upgrade(): array {
+		return array(
+			'refunded in full'    => array( 'all' ),
+			'refunded by product' => array( 'product' ),
+		);
+	}
+
+	/**
+	 * WooCommerce only gives a cash on delivery order a payment date when it is completed.
+	 *
+	 * @dataProvider unpaid_on_upgrade
+	 */
+	public function test_a_cash_on_delivery_order_from_an_earlier_version_loses_its_tags_on_refund( string $refund ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com', array( '10', '99' ) );
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1 ) );
+
+		WC_Order::$stored[50]->status = 'processing';
+		WC_Order::$stored[50]->meta   = array( '_switchyard_synced' => 1700000000 );
+
+		'all' === $refund ? $this->shop->refund( 50 ) : $this->shop->refund_product( 50, 1 );
+
+		$this->assertSame( array( '99' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	public function test_an_order_that_was_refunded_without_ever_being_paid_takes_nothing(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com', array( '10', '99' ) );
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->move( 50, 'on-hold' );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10', '99' ), $this->shop->user_tags( 4 ) );
+	}
+
 	public function test_a_purchase_works_for_a_user_whose_email_belongs_to_another_contact(): void {
 		$this->shop->user( 4, 'member@example.com' );
 		$this->shop->crm->contacts['member@example.com'] = 'C1';
