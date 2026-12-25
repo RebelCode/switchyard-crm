@@ -21,9 +21,29 @@ final class Queue {
 	private Logger $logger;
 	public const GROUP = 'switchyard';
 
+	/** What the arguments of a withdrawn job are replaced with. */
+	private const WITHDRAWN = '["erased"]';
+
+	/** The Action Scheduler job that is running now, 0 when none is. */
+	private int $running = 0;
+
 	public function __construct( Settings $settings, Logger $logger ) {
 		$this->settings = $settings;
 		$this->logger   = $logger;
+	}
+
+	public function register_hooks(): void {
+		add_action( 'action_scheduler_begin_execute', array( $this, 'on_job_started' ) );
+		add_action( 'action_scheduler_after_execute', array( $this, 'on_job_ended' ) );
+		add_action( 'action_scheduler_failed_execution', array( $this, 'on_job_ended' ) );
+	}
+
+	public function on_job_started( int $job_id ): void {
+		$this->running = $job_id;
+	}
+
+	public function on_job_ended(): void {
+		$this->running = 0;
 	}
 
 	public function available(): bool {
@@ -62,7 +82,7 @@ final class Queue {
 			return;
 		}
 
-		as_enqueue_async_action( $hook, $args, self::GROUP );
+		$this->withdraw_follow_up( (int) as_enqueue_async_action( $hook, $args, self::GROUP ) );
 	}
 
 	/**
@@ -77,7 +97,7 @@ final class Queue {
 			return;
 		}
 
-		as_schedule_single_action( $timestamp, $hook, $args, self::GROUP );
+		$this->withdraw_follow_up( (int) as_schedule_single_action( $timestamp, $hook, $args, self::GROUP ) );
 	}
 
 	/**
@@ -98,5 +118,109 @@ final class Queue {
 		if ( function_exists( 'as_unschedule_all_actions' ) ) {
 			as_unschedule_all_actions( $hook, null, self::GROUP );
 		}
+	}
+
+	/**
+	 * Withdraws the jobs about a person who is being erased, and wipes what they
+	 * carry. The rows stay, because Action Scheduler can't finish a running job
+	 * whose row is gone.
+	 *
+	 * @param list<string> $hooks
+	 * @param list<int>    $ids   User or order IDs, the first argument of these hooks.
+	 * @return int How many jobs there were, finished ones included.
+	 */
+	public function withdraw( array $hooks, array $ids ): int {
+		global $wpdb;
+
+		$count = 0;
+
+		foreach ( array_chunk( $ids, 50 ) as $chunk ) {
+			$jobs = array();
+
+			foreach ( $hooks as $hook ) {
+				foreach ( $chunk as $id ) {
+					$jobs[] = $wpdb->prepare( '( hook = %s AND ( args = %s OR args LIKE %s OR extended_args LIKE %s ) )', $hook, "[{$id}]", "[{$id},%", "[{$id},%" );
+				}
+			}
+
+			$count += $this->wipe( implode( ' OR ', $jobs ) );
+		}
+
+		// Where schedule() leaves a retry when there is no Action Scheduler.
+		foreach ( _get_cron_array() as $timestamp => $events ) {
+			foreach ( array_intersect_key( $events, array_flip( $hooks ) ) as $hook => $jobs ) {
+				foreach ( $jobs as $job ) {
+					if ( in_array( $job['args'][0] ?? null, $ids, true ) ) {
+						wp_unschedule_event( $timestamp, $hook, $job['args'] );
+						++$count;
+					}
+				}
+			}
+		}
+
+		return $count;
+	}
+
+	/**
+	 * Withdraws the jobs that mention an email address, whatever they are for.
+	 */
+	public function withdraw_email( string $email ): int {
+		global $wpdb;
+
+		// As it is stored, inside JSON.
+		$like = '%' . $wpdb->esc_like( trim( (string) wp_json_encode( $email ), '"' ) ) . '%';
+
+		return $this->wipe( $wpdb->prepare( 'args LIKE %s OR extended_args LIKE %s', $like, $like ) );
+	}
+
+	/**
+	 * Whether the job that is running now was withdrawn after it started.
+	 */
+	public function is_withdrawn(): bool {
+		global $wpdb;
+
+		if ( 0 === $this->running ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name; the row can have changed since Action Scheduler read it.
+		return self::WITHDRAWN === $wpdb->get_var( $wpdb->prepare( "SELECT args FROM {$wpdb->prefix}actionscheduler_actions WHERE action_id = %d", $this->running ) );
+	}
+
+	/**
+	 * A withdrawn job can still queue another, like the retry after a rate limit.
+	 * It is queued before this looks, so an erasure at any moment finds one of
+	 * the two.
+	 */
+	private function withdraw_follow_up( int $job_id ): void {
+		global $wpdb;
+
+		if ( $this->is_withdrawn() ) {
+			$this->wipe( $wpdb->prepare( 'action_id = %d', $job_id ) );
+		}
+	}
+
+	/**
+	 * @param string $where Prepared SQL.
+	 */
+	private function wipe( string $where ): int {
+		global $wpdb;
+
+		$actions = $wpdb->prefix . 'actionscheduler_actions';
+		$groups  = $wpdb->prefix . 'actionscheduler_groups';
+
+		// phpcs:disable WordPress.DB.PreparedSQL, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $actions ) ) !== $actions ) {
+			return 0;
+		}
+
+		$set = $wpdb->prepare(
+			"UPDATE {$actions} SET status = CASE WHEN status IN ( 'pending', 'in-progress' ) THEN 'canceled' ELSE status END, args = %s, extended_args = NULL WHERE group_id IN ( SELECT group_id FROM {$groups} WHERE slug = %s )",
+			self::WITHDRAWN,
+			self::GROUP
+		);
+
+		return (int) $wpdb->query( "{$set} AND ( {$where} )" );
+		// phpcs:enable
 	}
 }

@@ -7,6 +7,7 @@ namespace Switchyard\Sync;
 use Switchyard\Crm\Exception\CircuitOpenException;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\Exception\RateLimitException;
+use Switchyard\Crm\Exception\WithdrawnException;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Logger\Logger;
 use Switchyard\Settings;
@@ -345,6 +346,9 @@ final class UserSync {
 				)
 			);
 
+			return null;
+		} catch ( WithdrawnException $exception ) {
+			// Stopped on purpose.
 			return null;
 		} catch ( CircuitOpenException $exception ) {
 			// Already logged when the breaker tripped.

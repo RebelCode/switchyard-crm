@@ -100,9 +100,11 @@ final class AddressReviewTest extends TestCase {
 			new IntegrationSettings( $world->settings, new TagPicker( $world->tags ), $world->registry, $list )
 		);
 
-		Functions\when( 'do_action' )->alias(
-			function ( string $hook, ...$args ): void {
+		Functions\when( 'as_enqueue_async_action' )->alias(
+			function ( string $hook, array $args ): int {
 				$this->jobs[] = array( $hook, $args );
+
+				return 1;
 			}
 		);
 

@@ -4,9 +4,11 @@ declare( strict_types=1 );
 
 namespace Switchyard;
 
+use Switchyard\Integration\Ecommerce\EasyDigitalDownloads;
 use Switchyard\Integration\Ecommerce\PurchaseTags;
 use Switchyard\Logger\LogTable;
 use Switchyard\Sync\ContactResolver;
+use Switchyard\Sync\Queue;
 use Switchyard\Sync\TagEngine;
 use Switchyard\Sync\UserSync;
 
@@ -23,13 +25,28 @@ final class Privacy {
 		'switchyard_edd_lifetime_value',
 	);
 
+	/** Jobs whose first argument is a user ID. */
+	private const USER_JOBS = array(
+		UserSync::HOOK_PUSH,
+		UserSync::HOOK_PULL,
+		UserSync::HOOK_REGISTER,
+		UserSync::HOOK_CONFIRM_EMAIL,
+		EasyDigitalDownloads::HOOK_SETTLE_USER,
+		'switchyard_apply_tags_async',
+		'switchyard_remove_tags_async',
+		'switchyard_refresh_user_tags',
+		'switchyard_batch_push_user',
+	);
+
 	private ContactResolver $resolver;
 	private TagEngine $tags;
 	private PurchaseTags $purchases;
-	public function __construct( ContactResolver $resolver, TagEngine $tags, PurchaseTags $purchases ) {
+	private Queue $queue;
+	public function __construct( ContactResolver $resolver, TagEngine $tags, PurchaseTags $purchases, Queue $queue ) {
 		$this->resolver  = $resolver;
 		$this->tags      = $tags;
 		$this->purchases = $purchases;
+		$this->queue     = $queue;
 	}
 	public function register_hooks(): void {
 		add_filter( 'wp_privacy_personal_data_exporters', array( $this, 'register_exporter' ) );
@@ -187,11 +204,17 @@ final class Privacy {
 
 		$removed = false;
 		$user    = get_user_by( 'email', $email );
-		$contact = null;
+		$user_id = $user instanceof \WP_User ? $user->ID : 0;
+		$contact = $user_id > 0 ? $this->resolver->cached_id( $user_id ) ?? $this->resolver->provisional_id( $user_id ) : null;
+
+		// First, because the orders are found by what is cleared below.
+		$queued = $this->queue->withdraw_email( $email ) + $this->queue->withdraw( self::USER_JOBS, $user_id > 0 ? array( $user_id ) : array() );
+
+		foreach ( $this->purchases->jobs( $user_id, $email, $contact ?? '' ) as list( $hooks, $order_ids ) ) {
+			$queued += $this->queue->withdraw( $hooks, $order_ids );
+		}
 
 		if ( $user instanceof \WP_User ) {
-			$contact = $this->resolver->cached_id( $user->ID ) ?? $this->resolver->provisional_id( $user->ID );
-
 			foreach ( array( UserSync::META_LAST_SYNC, ContactResolver::META_CONTACT_ID, ContactResolver::META_PROVISIONAL, ContactResolver::META_CONFIRMED_EMAIL, TagEngine::META_TAGS, TagEngine::META_KEPT ) as $key ) {
 				$removed = delete_user_meta( $user->ID, ContactResolver::meta_key( $key ) ) || $removed;
 
@@ -204,7 +227,7 @@ final class Privacy {
 			}
 		}
 
-		$orders  = $this->purchases->erase_personal_data( $user instanceof \WP_User ? $user->ID : 0, $email, $contact ?? '' );
+		$orders  = $this->purchases->erase_personal_data( $user_id, $email, $contact ?? '' );
 		$removed = $orders['found'] || $removed;
 
 		$table = LogTable::name();
@@ -213,22 +236,6 @@ final class Privacy {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$logs = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE message LIKE %s OR context LIKE %s OR message LIKE %s OR context LIKE %s", $like, $like, $enc, $enc ) );
-
-		// Queued guest jobs carry the email in their arguments.
-		$actions = $wpdb->prefix . 'actionscheduler_actions';
-		$groups  = $wpdb->prefix . 'actionscheduler_groups';
-		$queued  = 0;
-
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $actions ) ) === $actions ) {
-			$queued = $wpdb->query(
-				$wpdb->prepare(
-					"DELETE a FROM {$actions} a INNER JOIN {$groups} g ON g.group_id = a.group_id WHERE g.slug = %s AND ( a.args LIKE %s OR a.extended_args LIKE %s )",
-					Sync\Queue::GROUP,
-					$like,
-					$like
-				)
-			);
-		}
 		// phpcs:enable
 
 		/**
@@ -241,7 +248,7 @@ final class Privacy {
 		do_action( 'switchyard_erased_personal_data', $email, $contact );
 
 		return array(
-			'items_removed'  => $removed || (int) $logs > 0 || (int) $queued > 0,
+			'items_removed'  => $removed || (int) $logs > 0 || $queued > 0,
 			'items_retained' => false,
 			'messages'       => $orders['tagged']
 				? array( __( 'Orders that gave this person tags in your CRM no longer say so. Refunding them later will not remove those tags, so remove them in the CRM by hand.', 'switchyard-crm' ) )

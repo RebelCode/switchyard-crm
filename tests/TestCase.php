@@ -44,6 +44,19 @@ abstract class TestCase extends BaseTestCase {
 		Functions\when( 'esc_html' )->returnArg( 1 );
 		Functions\when( 'esc_attr' )->returnArg( 1 );
 		Functions\when( 'sanitize_title' )->alias( static fn( string $t ): string => strtolower( str_replace( ' ', '-', $t ) ) );
+		Functions\when( '_get_cron_array' )->justReturn( array() );
+		Functions\when( 'wp_doing_cron' )->justReturn( false );
+
+		// Once a test has defined these they are there for all the others, so they
+		// always are. Jobs run straight away unless a test does something else.
+		Functions\when( 'as_enqueue_async_action' )->alias(
+			static function ( string $hook, array $args ): int {
+				do_action_ref_array( $hook, $args );
+
+				return 0;
+			}
+		);
+		Functions\when( 'as_schedule_single_action' )->justReturn( 0 );
 		Functions\when( 'home_url' )->justReturn( 'https://example.test' );
 		Functions\when( 'wp_json_encode' )->alias( static fn( $data ) => json_encode( $data ) );
 		Functions\when( 'is_email' )->alias(

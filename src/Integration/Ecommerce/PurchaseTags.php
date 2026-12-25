@@ -108,7 +108,7 @@ final class PurchaseTags {
 	public function personal_data( int $user_id, string $email, string $contact_id ): array {
 		$data = array();
 
-		foreach ( $this->recorded( $user_id, $email, $contact_id ) as $purchase ) {
+		foreach ( array_filter( $this->purchases_of( $user_id, $email, $contact_id ), array( $this, 'names_contact' ) ) as $purchase ) {
 			$record = $this->record( $purchase );
 			$data[] = array(
 				'store'   => $purchase->store->get_slug(),
@@ -122,17 +122,40 @@ final class PurchaseTags {
 	}
 
 	/**
+	 * The jobs that can be queued for the orders of a person.
+	 *
+	 * @return list<array{0: list<string>, 1: list<int>}> Hooks, and the order IDs they take.
+	 */
+	public function jobs( int $user_id, string $email, string $contact_id ): array {
+		$jobs = array();
+
+		foreach ( $this->stores as $store ) {
+			if ( $store->is_available() ) {
+				$jobs[] = array( $store->order_jobs(), $store->purchase_ids( $user_id, array( $email ), $contact_id ) );
+			}
+		}
+
+		return $jobs;
+	}
+
+	/**
 	 * Forgets who the orders of a person tagged and with what, but not that they
-	 * did, or the next status change would tag the person again.
+	 * did, or the next status change would tag the person again. The same goes for
+	 * a paid order whose job to tag them was withdrawn.
 	 *
 	 * @return array{found: bool, tagged: bool} Whether there was anything to forget, and tags a refund would have removed.
 	 */
 	public function erase_personal_data( int $user_id, string $email, string $contact_id ): array {
-		$purchases = $this->recorded( $user_id, $email, $contact_id );
-		$tagged    = false;
+		$found  = false;
+		$tagged = false;
 
-		foreach ( $purchases as $purchase ) {
-			$tagged = $tagged || ! empty( $this->given( $purchase ) );
+		foreach ( $this->purchases_of( $user_id, $email, $contact_id ) as $purchase ) {
+			if ( $this->names_contact( $purchase ) ) {
+				$found  = true;
+				$tagged = $tagged || ! empty( $this->given( $purchase ) );
+			} elseif ( ! $purchase->paid || $purchase->legacy || $this->record( $purchase )['tagged'] ) {
+				continue;
+			}
 
 			$purchase->store->save_purchase_meta(
 				$purchase->id,
@@ -144,22 +167,28 @@ final class PurchaseTags {
 		}
 
 		return array(
-			'found'  => ! empty( $purchases ),
+			'found'  => $found,
 			'tagged' => $tagged,
 		);
 	}
 
+	private function names_contact( Purchase $purchase ): bool {
+		$record = $this->record( $purchase );
+
+		return '' !== $record['contact'] . $record['created'];
+	}
+
 	/**
-	 * @return list<Purchase> The person's orders that name a contact.
+	 * @return list<Purchase>
 	 */
-	private function recorded( int $user_id, string $email, string $contact_id ): array {
+	private function purchases_of( int $user_id, string $email, string $contact_id ): array {
 		$purchases = array();
 
 		foreach ( $this->stores as $store ) {
 			foreach ( $store->is_available() ? $store->purchase_ids( $user_id, array( $email ), $contact_id ) : array() as $id ) {
 				$purchase = $store->purchase( $id );
 
-				if ( null !== $purchase && '' !== $this->record( $purchase )['contact'] . $this->record( $purchase )['created'] ) {
+				if ( null !== $purchase ) {
 					$purchases[] = $purchase;
 				}
 			}

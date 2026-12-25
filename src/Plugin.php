@@ -74,7 +74,7 @@ final class Plugin {
 
 		$c->set(
 			Client::class,
-			static fn ( Container $c ): Client => new Client( $c->get( Logger::class ) )
+			static fn ( Container $c ): Client => new Client( $c->get( Logger::class ), $c->get( Queue::class ) )
 		);
 
 		$c->set(
@@ -248,7 +248,7 @@ final class Plugin {
 
 		$c->set(
 			Privacy::class,
-			static fn ( Container $c ): Privacy => new Privacy( $c->get( ContactResolver::class ), $c->get( TagEngine::class ), $c->get( PurchaseTags::class ) )
+			static fn ( Container $c ): Privacy => new Privacy( $c->get( ContactResolver::class ), $c->get( TagEngine::class ), $c->get( PurchaseTags::class ), $c->get( Queue::class ) )
 		);
 
 		$c->set(
@@ -284,6 +284,7 @@ final class Plugin {
 
 		Installer::maybe_upgrade();
 
+		$this->get( Queue::class )->register_hooks();
 		$this->get( UserSync::class )->register_hooks();
 		$this->get( GuestSync::class )->register_hooks();
 		$this->get( ContentGate::class )->register_hooks();

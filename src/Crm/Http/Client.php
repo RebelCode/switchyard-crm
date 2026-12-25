@@ -9,7 +9,9 @@ use Switchyard\Crm\Exception\CircuitOpenException;
 use Switchyard\Crm\Exception\ConnectionException;
 use Switchyard\Crm\Exception\NotFoundException;
 use Switchyard\Crm\Exception\RateLimitException;
+use Switchyard\Crm\Exception\WithdrawnException;
 use Switchyard\Logger\Logger;
+use Switchyard\Sync\Queue;
 use WP_Error;
 
 /**
@@ -22,6 +24,7 @@ use WP_Error;
 final class Client {
 
 	private Logger $logger;
+	private ?Queue $queue;
 	private const MAX_ATTEMPTS      = 3;
 	private const BASE_BACKOFF      = 1;
 	private const MAX_BACKOFF       = 30;
@@ -36,8 +39,9 @@ final class Client {
 
 	private string $provider_slug = 'unknown';
 
-	public function __construct( Logger $logger ) {
+	public function __construct( Logger $logger, ?Queue $queue = null ) {
 		$this->logger = $logger;
+		$this->queue  = $queue;
 	}
 
 	/**
@@ -101,6 +105,7 @@ final class Client {
 	 * @param array<string, scalar|null> $query
 	 *
 	 * @throws CircuitOpenException When the provider is in cooldown.
+	 * @throws WithdrawnException   When the person was erased since the job that asks for this was queued.
 	 * @throws ConnectionException  On transport failure.
 	 * @throws RateLimitException   When retries are exhausted against a 429.
 	 * @throws NotFoundException    On 404.
@@ -139,6 +144,11 @@ final class Client {
 
 		while ( true ) {
 			++$attempt;
+
+			// Every time, because the wait before a retry can be long.
+			if ( null !== $this->queue && $this->queue->is_withdrawn() ) {
+				throw new WithdrawnException( esc_html__( 'This person was erased, so nothing more is sent about them.', 'switchyard-crm' ) );
+			}
 
 			$raw = wp_safe_remote_request( $url, $args );
 

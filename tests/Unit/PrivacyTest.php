@@ -89,7 +89,7 @@ final class PrivacyTest extends TestCase {
 	private function privacy(): Privacy {
 		$world = new World( new FakeCrm(), $this->createMock( Logger::class ) );
 
-		return new Privacy( $world->resolver, $world->tags, $world->purchases );
+		return new Privacy( $world->resolver, $world->tags, $world->purchases, $world->queue );
 	}
 
 	public function test_the_export_lists_the_contact_id_tags_and_sync_time(): void {
@@ -116,7 +116,7 @@ final class PrivacyTest extends TestCase {
 
 		$this->assertSame( array(), $this->meta[4] );
 		$this->assertTrue( $result['items_removed'] );
-		$this->assertStringContainsString( "DELETE FROM", $GLOBALS['wpdb']->queries[0] );
+		$this->assertStringContainsString( 'DELETE FROM', implode( "\n", $GLOBALS['wpdb']->queries ) );
 	}
 
 	public function test_the_eraser_also_clears_what_was_stored_before_the_site_joined_a_network(): void {
@@ -142,7 +142,7 @@ final class PrivacyTest extends TestCase {
 	public function test_the_eraser_also_matches_url_encoded_log_rows_and_extended_job_args(): void {
 		$this->privacy()->erase( 'alice@example.com' );
 
-		$this->assertStringContainsString( 'alice%40example.com', $GLOBALS['wpdb']->queries[0] );
-		$this->assertStringContainsString( 'extended_args LIKE', $GLOBALS['wpdb']->queries[1] );
+		$this->assertStringContainsString( 'alice%40example.com', implode( "\n", $GLOBALS['wpdb']->queries ) );
+		$this->assertStringContainsString( 'extended_args LIKE', implode( "\n", $GLOBALS['wpdb']->queries ) );
 	}
 }

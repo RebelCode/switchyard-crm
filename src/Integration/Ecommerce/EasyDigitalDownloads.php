@@ -63,6 +63,10 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 		return class_exists( 'Easy_Digital_Downloads' ) || function_exists( 'EDD' );
 	}
 
+	public function order_jobs(): array {
+		return array( self::HOOK_SYNC_PAYMENT, self::HOOK_SETTLE_TAGS );
+	}
+
 	public function register_hooks(): void {
 		add_action( 'user_register', array( $this, 'on_user_registered' ) );
 

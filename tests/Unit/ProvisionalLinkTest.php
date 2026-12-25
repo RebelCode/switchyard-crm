@@ -153,7 +153,7 @@ final class ProvisionalLinkTest extends TestCase {
 			}
 		);
 
-		( new Privacy( $this->shop->world->resolver, $this->shop->world->tags, $this->shop->world->purchases ) )->erase( 'new@example.com' );
+		( new Privacy( $this->shop->world->resolver, $this->shop->world->tags, $this->shop->world->purchases, $this->shop->world->queue ) )->erase( 'new@example.com' );
 
 		unset( $GLOBALS['wpdb'] );
 

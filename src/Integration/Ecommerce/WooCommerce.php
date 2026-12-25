@@ -65,6 +65,10 @@ final class WooCommerce extends AbstractIntegration implements OrderStore {
 		return class_exists( 'WooCommerce' );
 	}
 
+	public function order_jobs(): array {
+		return array( self::HOOK_SYNC_CONTACT, self::HOOK_SETTLE_TAGS );
+	}
+
 	public function register_hooks(): void {
 		add_action( 'woocommerce_checkout_order_processed', array( $this, 'on_order_placed' ), 20 );
 		add_action( 'woocommerce_order_status_changed', array( $this, 'on_status_changed' ), 20, 4 );

@@ -238,6 +238,10 @@ final class Shop {
 	private function run( string $hook, array $args ): void {
 		$jobs = array(
 			UserSync::HOOK_PUSH               => array( $this->world->users, 'push' ),
+			UserSync::HOOK_PULL               => array( $this->world->users, 'pull' ),
+			UserSync::HOOK_REGISTER           => array( $this->world->users, 'register_user' ),
+			UserSync::HOOK_CONFIRM_EMAIL      => array( $this->world->users, 'confirm_email' ),
+			'switchyard_batch_push_user'      => array( $this->world->users, 'push' ),
 			GuestSync::HOOK                   => array( $this->world->guests, 'push' ),
 			'switchyard_settle_order_tags'    => array( $this->store, 'settle_order_tags' ),
 			'switchyard_sync_order_contact'   => array( $this->store, 'sync_order_contact' ),

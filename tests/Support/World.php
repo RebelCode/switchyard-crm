@@ -41,9 +41,7 @@ final class World {
 		$this->logger   = $logger;
 		$this->settings = new Settings();
 		$this->registry = new ProviderRegistry( new Client( $logger ), $this->settings, $logger );
-		$active         = new ReflectionProperty( $this->registry, 'active' );
-		$active->setAccessible( true );
-		$active->setValue( $this->registry, $provider );
+		$this->connect( $provider );
 
 		$this->resolver = new ContactResolver( $this->registry, $logger );
 		$this->fields   = new FieldMap();
@@ -54,5 +52,11 @@ final class World {
 		$this->features = new Features();
 
 		$this->purchases = new PurchaseTags( $this->resolver, $this->tags );
+	}
+
+	public function connect( Provider $provider ): void {
+		$active = new ReflectionProperty( $this->registry, 'active' );
+		$active->setAccessible( true );
+		$active->setValue( $this->registry, $provider );
 	}
 }

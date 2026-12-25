@@ -14,6 +14,13 @@ interface OrderStore {
 	public function is_available(): bool;
 
 	/**
+	 * Hooks of the jobs that take an order ID.
+	 *
+	 * @return list<string>
+	 */
+	public function order_jobs(): array;
+
+	/**
 	 * The order as it stands now, or null when it is gone.
 	 */
 	public function purchase( int $order_id ): ?Purchase;

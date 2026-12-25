@@ -54,7 +54,7 @@ final class OrderPrivacyTest extends TestCase {
 	}
 
 	private function privacy(): Privacy {
-		return new Privacy( $this->shop->world->resolver, $this->shop->world->tags, $this->shop->world->purchases );
+		return new Privacy( $this->shop->world->resolver, $this->shop->world->tags, $this->shop->world->purchases, $this->shop->world->queue );
 	}
 
 	/** An order in each store, and one in each from someone else. */
