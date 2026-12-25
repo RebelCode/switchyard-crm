@@ -17,7 +17,7 @@ use WP_User;
  * take back. When an order is refunded, the tags it answers for go to the other
  * paid orders that give them, and only the rest are removed.
  *
- * @phpstan-type Record array{tagged: bool, buyer: int, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
+ * @phpstan-type Record array{tagged: bool, erased: bool, buyer: int, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
  */
 final class PurchaseTags {
 
@@ -25,6 +25,9 @@ final class PurchaseTags {
 
 	/** The contact an order tagged, on its own so orders can be found by it. */
 	public const META_CONTACT = '_switchyard_tagged_contact';
+
+	/** Stands for a hash of the order's own address, once a person's data was erased. */
+	private const ORDER_ADDRESS = 'order';
 
 	private ContactResolver $resolver;
 	private TagEngine $tags;
@@ -122,8 +125,9 @@ final class PurchaseTags {
 	}
 
 	/**
-	 * Forgets who the orders of a person tagged and with what, but not that they
-	 * did, or the next status change would tag the person again.
+	 * Forgets who the orders of a person tagged, but not that they did, or the next
+	 * status change would tag the person again. The tag IDs stay as well, so that a
+	 * refund can still take them back from whoever the order itself leads to.
 	 *
 	 * @return bool Whether there was anything to forget.
 	 */
@@ -131,13 +135,16 @@ final class PurchaseTags {
 		$purchases = $this->recorded( $user_id, $email, $contact_id );
 
 		foreach ( $purchases as $purchase ) {
-			$purchase->store->save_purchase_meta(
-				$purchase->id,
-				array(
-					self::META_RECORD  => array( 'tagged' => true ),
-					self::META_CONTACT => '',
-				)
-			);
+			$record = $this->record( $purchase );
+
+			$record['tagged']  = true;
+			$record['erased']  = true;
+			$record['buyer']   = 0;
+			$record['contact'] = '';
+			$record['address'] = ContactResolver::email_hash( $purchase->email ) === $record['address'] ? self::ORDER_ADDRESS : '';
+			$record['users']   = array();
+
+			$this->save( $purchase, $record );
 		}
 
 		return ! empty( $purchases );
@@ -236,6 +243,7 @@ final class PurchaseTags {
 		}
 
 		$record['tagged'] = true;
+		$record['erased'] = false;
 		$record['order']  = $lines['order'];
 		$record['items']  = $lines['items'];
 
@@ -317,13 +325,17 @@ final class PurchaseTags {
 					continue;
 				}
 
-				$orphan  = $this->hand_over( $purchase, $kind, $holder, $lost );
-				$removed = $this->remove( $purchase, $kind, $holder, $orphan );
+				// An erased order no longer says which contact it tagged.
+				$known   = '' !== $holder;
+				$orphan  = $known ? $this->hand_over( $purchase, $kind, $holder, $lost ) : $lost;
+				$removed = $known ? $this->remove( $purchase, $kind, $holder, $orphan ) : null;
 
 				// The contact was merged or deleted, so the tags can be on another one now.
 				if ( null === $removed ) {
+					$address = self::ORDER_ADDRESS === $record['address'] ? ContactResolver::email_hash( $purchase->email ) : $record['address'];
+
 					try {
-						$current = $this->current_contact( $purchase, $holder, $record['address'] );
+						$current = $this->current_contact( $purchase, $holder, $address );
 					} catch ( CrmException $exception ) {
 						return;
 					}
@@ -479,7 +491,7 @@ final class PurchaseTags {
 				: (int) $this->resolver->user_for_contact( $holder );
 
 			// The addresses these contacts were looked up by.
-			if ( $purchase->user_id <= 0 ) {
+			if ( $purchase->user_id <= 0 || self::ORDER_ADDRESS === $this->record( $purchase )['address'] ) {
 				$emails[] = $purchase->email;
 			} elseif ( $purchase->legacy && $user_id <= 0 ) {
 				$emails[] = $this->email_of( $purchase->user_id );
@@ -513,7 +525,7 @@ final class PurchaseTags {
 
 				// An order that tagged another contact says nothing about this one,
 				// and one from another account goes with that account's contact.
-				if ( ! $theirs && ( $record['tagged'] ? $record['contact'] !== $contact_id : $user_id > 0 && $other->user_id > 0 ) ) {
+				if ( ! $theirs && ( $record['tagged'] && ! $record['erased'] ? $record['contact'] !== $contact_id : $user_id > 0 && $other->user_id > 0 ) ) {
 					continue;
 				}
 
@@ -585,6 +597,7 @@ final class PurchaseTags {
 		$record = array_merge(
 			array(
 				'tagged'   => false,
+				'erased'   => false,
 				'buyer'    => 0,
 				'created'  => '',
 				'contact'  => '',
@@ -604,6 +617,11 @@ final class PurchaseTags {
 	 * @param Record $record
 	 */
 	private function save( Purchase $purchase, array $record ): void {
+		if ( $record['erased'] ) {
+			$record['created']  = '';
+			$record['contacts'] = array( '' => array_values( array_unique( array_merge( array(), ...array_values( $record['contacts'] ) ) ) ) );
+		}
+
 		$purchase->store->save_purchase_meta(
 			$purchase->id,
 			array(
