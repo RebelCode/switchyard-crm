@@ -63,6 +63,8 @@ final class PrivacyTest extends TestCase {
 			}
 
 			public function get_results( string $query ): array {
+				$this->queries[] = $query;
+
 				return array();
 			}
 
@@ -98,6 +100,15 @@ final class PrivacyTest extends TestCase {
 		$this->assertContains( 'CRM tags', $names );
 		$this->assertContains( 'switchyard_last_sync', $names );
 		$this->assertContains( 'switchyard_wc_total_spent', $names );
+	}
+
+	public function test_the_export_also_matches_url_encoded_log_rows(): void {
+		$this->privacy()->export( 'alice@example.com' );
+
+		foreach ( array( 'message', 'context' ) as $column ) {
+			$this->assertStringContainsString( $column . " LIKE '%alice@example.com%'", $GLOBALS['wpdb']->queries[0] );
+			$this->assertStringContainsString( $column . " LIKE '%alice%40example.com%'", $GLOBALS['wpdb']->queries[0] );
+		}
 	}
 
 	public function test_the_eraser_clears_user_meta_and_log_rows(): void {
