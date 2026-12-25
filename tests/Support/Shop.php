@@ -164,8 +164,20 @@ final class Shop {
 	private function stub_edd(): void {
 		$field = fn ( string $key ): callable => fn ( int $id ) => $this->payments[ $id ][ $key ] ?? '';
 
-		Functions\when( 'edd_get_order' )->alias( fn ( int $id ) => (object) array( 'parent' => $this->payments[ $id ]['parent'] ?? 0 ) );
-		Functions\when( 'edd_get_payment_status' )->alias( $field( 'status' ) );
+		Functions\when( 'edd_get_order' )->alias(
+			fn ( int $id ) => isset( $this->payments[ $id ] )
+				? (object) array(
+					'parent' => $this->payments[ $id ]['parent'] ?? 0,
+					'status' => $this->payments[ $id ]['status'],
+				)
+				: false
+		);
+
+		// Like EDD, it only knows the statuses it registers.
+		$known = array( 'pending', 'processing', 'complete', 'refunded', 'partially_refunded', 'revoked', 'failed', 'abandoned', 'on_hold' );
+		Functions\when( 'edd_get_payment_status' )->alias(
+			fn ( int $id ) => in_array( $this->payments[ $id ]['status'] ?? '', $known, true ) ? $this->payments[ $id ]['status'] : false
+		);
 		Functions\when( 'edd_get_payment_user_id' )->alias( $field( 'user_id' ) );
 		Functions\when( 'edd_get_payment_user_email' )->alias( $field( 'email' ) );
 		Functions\when( 'edd_get_payment_meta_user_info' )->justReturn( array() );

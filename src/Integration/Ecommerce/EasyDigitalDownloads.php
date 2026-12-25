@@ -334,8 +334,23 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 		return $contact_id;
 	}
 
+	/**
+	 * EDD answers with false for a status it doesn't register, like 'cancelled'.
+	 */
+	private function status_of( int $payment_id ): string {
+		$status = (string) edd_get_payment_status( $payment_id );
+
+		if ( '' !== $status ) {
+			return $status;
+		}
+
+		$order = function_exists( 'edd_get_order' ) ? edd_get_order( $payment_id ) : get_post( $payment_id );
+
+		return is_object( $order ) ? (string) ( $order->status ?? $order->post_status ?? '' ) : '';
+	}
+
 	public function purchase( int $order_id ): ?Purchase {
-		$status = (string) edd_get_payment_status( $order_id );
+		$status = $this->status_of( $order_id );
 
 		if ( '' === $status || 'trash' === $status ) {
 			return null;
@@ -565,7 +580,7 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 			0.0,
 			(float) edd_get_payment_tax( $payment_id ),
 			0.0,
-			(string) edd_get_payment_status( $payment_id )
+			$this->status_of( $payment_id )
 		);
 	}
 }

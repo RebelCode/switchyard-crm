@@ -563,6 +563,21 @@ final class PurchaseTagsTest extends TestCase {
 	/**
 	 * @dataProvider undone_statuses
 	 */
+	public function test_an_edd_payment_that_is_undone_while_on_hold_loses_its_tags( string $status ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
+
+		$this->shop->edd_move( 70, 'on_hold' );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_move( 70, $status );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	/**
+	 * @dataProvider undone_statuses
+	 */
 	public function test_an_edd_payment_that_is_undone_loses_its_tags_until_it_is_paid_again( string $status ): void {
 		$this->shop->linked_user( 4, 'buyer@example.com' );
 		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
