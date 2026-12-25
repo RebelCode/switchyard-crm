@@ -274,14 +274,17 @@ final class TagEngine {
 	 * Applies tags to a contact and reports which ones were new, so undoing it
 	 * later takes back no more than it gave.
 	 *
-	 * The two lists only differ for a user who isn't linked to the contact: the
-	 * contact may already hold a tag that is new to the user.
+	 * The two lists differ when the user isn't linked to the contact, or the CRM
+	 * can't say what it holds: the contact may already hold a tag that is new to
+	 * the user.
 	 *
 	 * @param list<string> $tags    Identifiers or labels.
 	 * @param int          $user_id The user the tags are for, 0 for a guest.
+	 * @param list<string>|null $known Tag IDs the contact is known to hold besides the user's own, or null
+	 *                                 when that isn't known. Only used when the CRM can't say.
 	 * @return array{contact: list<string>, user: list<string>}|null Null when nothing was written.
 	 */
-	public function apply_to_contact( string $contact_id, array $tags, int $user_id = 0 ): ?array {
+	public function apply_to_contact( string $contact_id, array $tags, int $user_id = 0, ?array $known = null ): ?array {
 		$adapter = $this->adapter();
 
 		if ( null === $adapter || ! $adapter->supported() || $this->is_staging( $tags, $user_id ) ) {
@@ -302,8 +305,8 @@ final class TagEngine {
 			if ( $readable ) {
 				$held = $adapter->get( $contact_id );
 			} else {
-				// With no way to tell what an unlinked contact holds, claim nothing.
-				$held = $linked ? $cached : $resolved;
+				// With no way to tell what the contact holds, claim nothing.
+				$held = null !== $known ? array_merge( $known, $cached ) : $resolved;
 			}
 
 			$new = array_values( array_diff( $resolved, $held ) );
@@ -328,7 +331,7 @@ final class TagEngine {
 
 		return array(
 			'contact' => $new,
-			'user'    => $linked ? $new : ( $user_id > 0 ? array_values( array_diff( $resolved, $cached ) ) : array() ),
+			'user'    => $linked && $readable ? $new : ( $user_id > 0 ? array_values( array_diff( $resolved, $cached ) ) : array() ),
 		);
 	}
 

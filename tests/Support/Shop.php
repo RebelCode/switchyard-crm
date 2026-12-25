@@ -147,6 +147,7 @@ final class Shop {
 			UserSync::HOOK_PUSH               => array( $this->world->users, 'push' ),
 			GuestSync::HOOK                   => array( $this->world->guests, 'push' ),
 			'switchyard_settle_order_tags'    => array( $this->store, 'settle_order_tags' ),
+			'switchyard_sync_order_contact'   => array( $this->store, 'sync_order_contact' ),
 			'switchyard_apply_tags_async'     => array( $this->world->users, 'apply_tags_creating_contact' ),
 			'switchyard_remove_tags_async'    => array( $this->world->tags, 'remove_tags' ),
 			'switchyard_refresh_user_tags'    => array( $this->world->tags, 'load_tags' ),

@@ -56,7 +56,15 @@ Purchase tags are applied when WooCommerce counts the order as paid, once per
 order. With the refund setting on, they are removed when a paid order is
 refunded, cancelled or fails. A tag stays if the contact had it before the order,
 or if another paid order gives it. A partial refund removes only the tags of
-products refunded in full.
+products refunded in full. Refunds go by the tags the order gave at the time, so
+later changes to a product's tags don't affect them.
+
+Brevo, Klaviyo and MailerLite use lists or groups, and the plugin goes by its own
+records of who is in them. The tag is removed from the user on this site as
+described above. In the CRM, a refund removes the contact from the list when the
+order created the contact and the list was not already recorded for them. In
+every other case the contact stays on the list in the CRM, where you can remove
+them. For a guest, that includes any list you also use as an order status tag.
 
 ## Staging sites
 

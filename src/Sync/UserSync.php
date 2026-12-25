@@ -246,7 +246,7 @@ final class UserSync {
 				// Asks the CRM directly so a failed lookup ends the push. Carrying
 				// on would create the contact, and most CRMs answer that with the
 				// existing one.
-				$contact_id = $provider->get_contact_id( $user->user_email );
+				$contact_id = $this->resolver->lookup( $user->user_email );
 
 				if ( null !== $contact_id ) {
 					$this->logger->notice(
@@ -268,6 +268,8 @@ final class UserSync {
 				}
 
 				$contact_id = $provider->add_contact( $payload );
+
+				$this->resolver->note_created( $contact_id, $user->user_email );
 
 				if ( $confirmed ) {
 					$this->resolver->store_id( $user_id, $contact_id );

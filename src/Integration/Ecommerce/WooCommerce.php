@@ -32,6 +32,8 @@ final class WooCommerce extends AbstractIntegration {
 
 	public const HOOK_SETTLE_TAGS = 'switchyard_settle_order_tags';
 
+	public const HOOK_SYNC_CONTACT = 'switchyard_sync_order_contact';
+
 	private const META_SYNCED = '_switchyard_synced';
 
 	/** Set once the purchase tags were applied, so an order only does it once. */
@@ -42,6 +44,9 @@ final class WooCommerce extends AbstractIntegration {
 
 	/** The contact those tags went to. The customer's email can change before a refund. */
 	private const META_CONTACT = '_switchyard_tagged_contact';
+
+	/** The contact that was created for this order, when there was none before. */
+	private const META_CREATED = '_switchyard_created_contact';
 
 	private const REVERSED_STATUSES = array( 'cancelled', 'refunded', 'failed' );
 
@@ -73,6 +78,7 @@ final class WooCommerce extends AbstractIntegration {
 		add_action( 'woocommerce_order_refunded', array( $this, 'on_refund' ), 20, 2 );
 		add_action( 'woocommerce_customer_save_address', array( $this, 'on_address_saved' ), 20 );
 		add_action( self::HOOK_SETTLE_TAGS, array( $this, 'settle_order_tags' ) );
+		add_action( self::HOOK_SYNC_CONTACT, array( $this, 'sync_order_contact' ) );
 
 		add_filter( 'switchyard_wp_fields', array( $this, 'add_billing_fields' ) );
 	}
@@ -206,18 +212,6 @@ final class WooCommerce extends AbstractIntegration {
 
 		if ( $user_id > 0 ) {
 			$this->store_customer_stats( $user_id, $order );
-
-			$this->queue->dispatch(
-				UserSync::HOOK_PUSH,
-				array( $user_id, $this->billing_overrides( $order ) )
-			);
-		} else {
-			// Guest checkout. Field values come straight off the order,
-			// because there is no user record to read them from.
-			$this->queue->dispatch(
-				GuestSync::HOOK,
-				array( $email, $this->guest_fields( $order ), array() )
-			);
 		}
 
 		if ( ! $order->get_meta( self::META_SYNCED ) ) {
@@ -226,6 +220,8 @@ final class WooCommerce extends AbstractIntegration {
 
 		$order->update_meta_data( self::META_SYNCED, time() );
 		$order->save();
+
+		$this->queue->dispatch( self::HOOK_SYNC_CONTACT, array( $order->get_id() ) );
 
 		/**
 		 * Fires once a WooCommerce order has been synced to the CRM.
@@ -270,6 +266,35 @@ final class WooCommerce extends AbstractIntegration {
 				$this->queue->dispatch( UserSync::HOOK_PUSH, array( $user_id, array() ) );
 			}
 		);
+	}
+
+	public function sync_order_contact( int $order_id ): void {
+		$this->guard(
+			function () use ( $order_id ): void {
+				$order = wc_get_order( $order_id );
+
+				if ( $order instanceof WC_Order ) {
+					$this->push_contact( $order );
+				}
+			}
+		);
+	}
+
+	private function push_contact( WC_Order $order ): ?string {
+		$user_id = $order->get_user_id();
+
+		// Field values for a guest come straight off the order, because there is
+		// no user record to read them from.
+		$contact_id = $user_id > 0
+			? $this->sync->push( $user_id, $this->billing_overrides( $order ) )
+			: $this->guests->push( $order->get_billing_email(), $this->guest_fields( $order ) );
+
+		if ( null !== $contact_id && $this->resolver->claim_created( $contact_id ) ) {
+			$order->update_meta_data( self::META_CREATED, $contact_id );
+			$order->save();
+		}
+
+		return $contact_id;
 	}
 
 	/**
@@ -321,11 +346,11 @@ final class WooCommerce extends AbstractIntegration {
 		$added   = $this->no_tags();
 
 		if ( ! empty( $tags ) ) {
-			$contact_id = $user_id > 0
-				? ( $this->resolver->writable_contact( $user_id ) ?? $this->sync->push( $user_id, $this->billing_overrides( $order ) ) )
-				: $this->guests->push( $order->get_billing_email(), $this->guest_fields( $order ) );
+			$contact_id = ( $user_id > 0 ? $this->resolver->writable_contact( $user_id ) : null ) ?? $this->push_contact( $order );
 
-			$added = null !== $contact_id ? $this->tags->apply_to_contact( $contact_id, $tags, $user_id ) : null;
+			$added = null !== $contact_id
+				? $this->tags->apply_to_contact( $contact_id, $tags, $user_id, $this->known_tags( $order, $contact_id ) )
+				: null;
 
 			// Left unmarked, so the next status change tries again.
 			if ( null === $added ) {
@@ -350,6 +375,27 @@ final class WooCommerce extends AbstractIntegration {
 		$order->update_meta_data( self::META_ADDED, $added );
 		$order->update_meta_data( self::META_TAGGED, time() );
 		$order->save();
+	}
+
+	/**
+	 * What the contact is known to hold besides a user's own tags. That is only
+	 * known for a contact this order created. A guest's status tags aren't
+	 * recorded anywhere else, so any the store has set up may be on it.
+	 *
+	 * @return list<string>|null
+	 */
+	private function known_tags( WC_Order $order, string $contact_id ): ?array {
+		if ( (string) $order->get_meta( self::META_CREATED ) !== $contact_id ) {
+			return null;
+		}
+
+		$status_tags = $this->options()['status_tags'] ?? array();
+
+		if ( $order->get_user_id() > 0 || ! is_array( $status_tags ) ) {
+			return array();
+		}
+
+		return $this->tag_ids( array_merge( array(), ...array_values( array_filter( $status_tags, 'is_array' ) ) ) );
 	}
 
 	/**
@@ -493,10 +539,11 @@ final class WooCommerce extends AbstractIntegration {
 	 */
 	private function added_tags( WC_Order $order ): array {
 		if ( $this->tagged_when_placed( $order ) ) {
-			$tags = null !== $order->get_date_paid() ? $this->tag_ids( $this->tags_for_order( $order ) ) : array();
+			$tags    = null !== $order->get_date_paid() ? $this->tag_ids( $this->tags_for_order( $order ) ) : array();
+			$adapter = $this->tags->adapter();
 
 			return array(
-				'contact' => $tags,
+				'contact' => null !== $adapter && $adapter->can_read_membership() ? $tags : array(),
 				'user'    => $tags,
 			);
 		}

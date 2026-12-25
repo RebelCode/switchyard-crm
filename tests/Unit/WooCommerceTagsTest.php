@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Switchyard\Tests\Unit;
 
+use Brain\Monkey\Functions;
 use DateTime;
 use Switchyard\Logger\Logger;
 use Switchyard\Tests\Support\Shop;
@@ -383,6 +384,131 @@ final class WooCommerceTagsTest extends TestCase {
 
 		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
 		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	/**
+	 * @dataProvider new_buyers
+	 */
+	public function test_a_refund_takes_a_new_contact_off_the_list( int $user_id ): void {
+		$this->use_crm( true );
+		$this->shop->user( 4, 'member@example.com' );
+
+		$email = $user_id > 0 ? 'member@example.com' : 'guest@example.com';
+		$this->shop->checkout( 50, $user_id, $email, array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'N1' ) );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array(), $this->shop->contact_tags( 'N1' ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: int}> */
+	public function new_buyers(): array {
+		return array(
+			'guest'                         => array( 0 ),
+			'user with an unconfirmed email' => array( 4 ),
+		);
+	}
+
+	public function test_a_refund_leaves_a_linked_users_contact_on_a_list_it_may_have_been_on(): void {
+		$this->use_crm( true );
+		$this->shop->linked_user( 4, 'buyer@example.com', array( '10' ) );
+		$this->shop->user_meta[4]['switchyard_tags'] = array( '99' );
+
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->assertSame( array( '10', '99' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+		$this->assertSame( array( '99' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_refund_leaves_an_existing_guest_contact_on_the_list(): void {
+		$this->use_crm( true );
+		$this->shop->crm->contacts['guest@example.com'] = 'C1';
+		$this->shop->crm->tags['C1']                    = array( '10' );
+
+		$this->shop->checkout( 50, 0, 'guest@example.com', array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C1' ) );
+	}
+
+	public function test_a_contact_found_after_a_failed_lookup_does_not_count_as_new(): void {
+		$this->use_crm( true );
+		$this->shop->crm->contacts['guest@example.com'] = 'C1';
+		$this->shop->crm->tags['C1']                    = array( '10' );
+
+		$this->shop->crm->lookups_down = true;
+		$this->shop->checkout( 50, 0, 'guest@example.com', array( 1 ) );
+		$this->assertCount( 1, $this->shop->crm->added );
+
+		$this->shop->crm->lookups_down = false;
+		$this->shop->move( 50, 'processing', true );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C1' ) );
+	}
+
+	public function test_a_refund_leaves_a_list_that_registration_gave(): void {
+		$this->use_crm( true );
+		$this->shop->settings['register_tags'] = array( '10' );
+		$this->shop->world->settings->flush();
+		$this->shop->user( 4, 'member@example.com' );
+
+		Functions\when( 'update_option' )->justReturn( true );
+		$this->shop->world->fields->save(
+			array(
+				'user_email' => array(
+					'crm_field' => 'email',
+					'type'      => 'text',
+					'active'    => true,
+				),
+			)
+		);
+
+		$this->shop->world->users->register_user( 4 );
+		$this->shop->checkout( 50, 4, 'member@example.com', array( 1, 2 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'N1' ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_refund_leaves_a_list_that_an_order_status_gave_a_guest(): void {
+		$this->use_crm( true );
+		$this->shop->options['status_tags'] = array( 'on-hold' => array( '10' ) );
+
+		$this->shop->checkout( 50, 0, 'guest@example.com', array( 1, 2 ) );
+		$this->shop->move( 50, 'on-hold' );
+		$this->shop->move( 50, 'processing', true );
+		$this->assertSame( array( '10', '20' ), $this->shop->contact_tags( 'N1' ) );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'N1' ) );
+	}
+
+	public function test_a_list_from_an_earlier_version_is_only_removed_on_the_site(): void {
+		$this->use_crm( true );
+		$this->shop->linked_user( 4, 'buyer@example.com', array( '10', '99' ) );
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1 ) );
+
+		$order         = WC_Order::$stored[50];
+		$order->status = 'processing';
+		$order->paid   = new DateTime();
+		$order->meta   = array( '_switchyard_synced' => 1700000000 );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '99' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10', '99' ), $this->shop->contact_tags( 'C4' ) );
 	}
 
 	private function use_crm( bool $lists_only ): void {

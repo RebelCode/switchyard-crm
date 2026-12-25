@@ -93,6 +93,8 @@ final class GuestSync {
 				$fields[ $email_field ] = $email;
 				$contact_id             = $provider->add_contact( $fields );
 
+				$this->resolver->note_created( $contact_id, $email );
+
 				if ( null !== $user_id && ! $unverified && $this->resolver->email_confirmed( $user_id ) ) {
 					$this->resolver->store_id( $user_id, $contact_id );
 				}

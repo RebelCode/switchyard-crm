@@ -27,6 +27,12 @@ final class ContactResolver {
 
 	public const META_CONFIRMED_EMAIL = 'switchyard_confirmed_email';
 
+	/** @var array<string, bool> Addresses the CRM has just said it holds no contact for. */
+	private array $absent = array();
+
+	/** @var array<string, bool> Contacts created during this request. */
+	private array $created = array();
+
 	public function __construct( ProviderRegistry $registry, Logger $logger ) {
 		$this->registry = $registry;
 		$this->logger   = $logger;
@@ -223,6 +229,53 @@ final class ContactResolver {
 	}
 
 	/**
+	 * Asks the CRM for the contact with this address.
+	 *
+	 * @throws CrmException When the CRM can't answer.
+	 */
+	public function lookup( string $email ): ?string {
+		$provider = $this->registry->active();
+
+		if ( null === $provider ) {
+			return null;
+		}
+
+		unset( $this->absent[ $email ] );
+
+		$contact_id = $provider->get_contact_id( $email );
+
+		if ( null === $contact_id ) {
+			$this->absent[ $email ] = true;
+		}
+
+		return $contact_id;
+	}
+
+	/**
+	 * Call after adding a contact. It only counts as created when the CRM had
+	 * said there was none, since adding one that exists returns the existing one.
+	 */
+	public function note_created( string $contact_id, string $email ): void {
+		if ( isset( $this->absent[ $email ] ) ) {
+			$this->created[ $contact_id ] = true;
+
+			unset( $this->absent[ $email ] );
+		}
+	}
+
+	/**
+	 * Whether this contact was created during this request. Only the first
+	 * caller is told so.
+	 */
+	public function claim_created( string $contact_id ): bool {
+		$created = isset( $this->created[ $contact_id ] );
+
+		unset( $this->created[ $contact_id ] );
+
+		return $created;
+	}
+
+	/**
 	 * @param int|null $user_id When given, a successful lookup is cached, as long as the user's email is confirmed.
 	 */
 	public function resolve_by_email( string $email, ?int $user_id = null ): ?string {
@@ -233,7 +286,7 @@ final class ContactResolver {
 		}
 
 		try {
-			$contact_id = $provider->get_contact_id( $email );
+			$contact_id = $this->lookup( $email );
 		} catch ( CrmException $e ) {
 			$this->logger->warning(
 				'Could not look up a contact by email.',

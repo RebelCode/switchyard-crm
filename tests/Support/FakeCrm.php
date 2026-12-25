@@ -43,8 +43,10 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 
 	public bool $down = false;
 
+	public bool $lookups_down = false;
+
 	public function get_contact_id( string $email ): ?string {
-		if ( $this->down ) {
+		if ( $this->down || $this->lookups_down ) {
 			throw new CrmException( 'Down.' );
 		}
 
@@ -52,7 +54,8 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 	}
 
 	public function add_contact( array $fields ): string {
-		$id            = 'N' . ( count( $this->added ) + 1 );
+		// Like most CRMs, answers with the existing contact when there is one.
+		$id            = $this->contacts[ $fields['email'] ?? '' ] ?? 'N' . ( count( $this->added ) + 1 );
 		$this->added[] = array( $id, $fields );
 
 		if ( isset( $fields['email'] ) ) {
