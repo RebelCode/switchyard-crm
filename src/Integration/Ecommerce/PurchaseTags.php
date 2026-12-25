@@ -17,7 +17,7 @@ use WP_User;
  * take back. When an order is refunded, the tags it answers for go to the other
  * paid orders that give them, and only the rest are removed.
  *
- * @phpstan-type Record array{tagged: bool, buyer: int, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
+ * @phpstan-type Record array{tagged: bool, legacy: bool, buyer: int, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
  */
 final class PurchaseTags {
 
@@ -242,6 +242,7 @@ final class PurchaseTags {
 		}
 
 		$record['tagged'] = true;
+		$record['legacy'] = false;
 		$record['order']  = $lines['order'];
 		$record['items']  = $lines['items'];
 
@@ -326,10 +327,13 @@ final class PurchaseTags {
 				$orphan  = $this->hand_over( $purchase, $kind, $holder, $lost );
 				$removed = $this->remove( $purchase, $kind, $holder, $orphan );
 				$gone    = $holder;
+				$missing = array();
 
 				// The contact was merged or deleted, so the tags can be on another one
 				// now. That can be gone as well, when the user's link is out of date.
 				for ( $tries = 0; null === $removed && $tries < 2; $tries++ ) {
+					$missing[] = $gone;
+
 					try {
 						$current = $this->current_contact( $purchase, $gone, $record['address'] );
 					} catch ( CrmException $exception ) {
@@ -344,6 +348,10 @@ final class PurchaseTags {
 				// Left as it is, so the next status change tries again.
 				if ( ! $removed ) {
 					return;
+				}
+
+				foreach ( $missing as $gone ) {
+					$this->relink( $purchase->user_id, $gone );
 				}
 
 				$settled[] = array( $kind, $holder, $lost );
@@ -405,25 +413,25 @@ final class PurchaseTags {
 		$own       = $user_id > 0 ? $this->email_of( $user_id ) : '';
 		$confirmed = $user_id > 0 && $this->resolver->email_confirmed( $user_id );
 		$current   = null;
-		$found     = '';
 
 		foreach ( array_unique( array_filter( array( $purchase->email, $own ) ) ) as $email ) {
 			if ( null === $current && ( ContactResolver::email_hash( $email ) === $hash || ( $confirmed && $email === $own ) ) ) {
 				$current = $this->resolver->lookup( $email );
-				$found   = $email;
-			}
-		}
-
-		if ( $linked === $gone || ( $user_id > 0 && $this->resolver->provisional_id( $user_id ) === $gone ) ) {
-			$this->resolver->forget( $user_id );
-
-			// Left without a link, the user would keep the tags of the old contact.
-			if ( null !== $current && $confirmed && $own === $found ) {
-				$this->resolver->store_id( $user_id, $current );
 			}
 		}
 
 		return $current;
+	}
+
+	/**
+	 * Points the user at the contact that has their address now. Left as they
+	 * are, they would keep the tags of the contact that is gone.
+	 */
+	private function relink( int $user_id, string $gone ): void {
+		if ( $user_id > 0 && in_array( $gone, array( $this->resolver->cached_id( $user_id ), $this->resolver->provisional_id( $user_id ) ), true ) ) {
+			$this->resolver->forget( $user_id );
+			$this->resolver->resolve( $user_id );
+		}
 	}
 
 	/**
@@ -591,6 +599,7 @@ final class PurchaseTags {
 			&& ( $purchase->user_id > 0 || null === $this->resolver->user_for_contact( $contact_id ) );
 
 		$record['tagged']   = true;
+		$record['legacy']   = true;
 		$record['contact']  = $contact_id;
 		$record['address']  = $this->address_hash( $purchase, $contact_id );
 		$record['contacts'] = array( $contact_id => $known ? $tags : array() );
@@ -607,6 +616,7 @@ final class PurchaseTags {
 		$record = array_merge(
 			array(
 				'tagged'   => false,
+				'legacy'   => false,
 				'buyer'    => 0,
 				'created'  => '',
 				'contact'  => '',

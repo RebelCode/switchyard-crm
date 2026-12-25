@@ -408,10 +408,19 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( $left, $this->shop->user_tags( 4 ) );
 	}
 
-	public function test_a_payment_an_earlier_version_tagged_an_account_for_stays_theirs(): void {
+	/**
+	 * @dataProvider confirmations
+	 *
+	 * @param list<string> $again
+	 */
+	public function test_a_payment_from_an_earlier_version_that_is_undone_needs_proof_to_count_again( bool $confirmed, array $again ): void {
 		$this->shop->linked_user( 4, 'buyer@example.com' );
-		$this->shop->edd_buy( 70, 4, 'billing@example.com', array( 2 ) );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
 		$this->shop->payments[70]['meta'] = array();
+
+		if ( $confirmed ) {
+			$this->shop->world->users->confirm_email( 4 );
+		}
 
 		$this->shop->edd_move( 70, 'on_hold' );
 		$this->shop->edd_move( 70, 'complete' );
@@ -421,7 +430,20 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 
 		$this->shop->edd_move( 70, 'complete' );
-		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( $again, $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_strangers_payment_from_an_earlier_version_gives_an_account_nothing_when_it_is_paid_again(): void {
+		$this->shop->edd_buy( 70, 0, 'buyer@example.com', array( 1, 2 ) );
+		$this->shop->payments[70]['meta'] = array();
+
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_attach( 4 );
+		$this->shop->edd_refund( 70, 1 );
+		$this->shop->edd_move( 70, 'cancelled' );
+		$this->shop->edd_move( 70, 'complete' );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 	}
 
 	public function test_a_payment_started_as_a_user_and_finished_as_a_guest_is_a_guests(): void {
@@ -953,7 +975,8 @@ final class PurchaseTagsTest extends TestCase {
 					continue;
 				}
 
-				$table[ "$name, contact gone, lookup found" ]  = array( $buyer, $confirmed, true, 'found', array(), array( '99' ), array( '99' ) );
+				// Someone who confirmed the address is linked to that contact from now on.
+				$table[ "$name, contact gone, lookup found" ]  = array( $buyer, $confirmed, true, 'found', 'found' === $buyer && $confirmed ? array( '99' ) : array(), array( '99' ), array( '99' ) );
 				$table[ "$name, contact gone, lookup empty" ]  = array( $buyer, $confirmed, true, 'empty', array(), array( '20', '99' ), array( '20', '99' ) );
 				$table[ "$name, contact gone, lookup failed" ] = array( $buyer, $confirmed, true, 'failed', $user, array( '20', '99' ), array( '99' ) );
 			}
@@ -1046,6 +1069,28 @@ final class PurchaseTagsTest extends TestCase {
 		$this->shop->refund( 51 );
 		$this->assertSame( array(), $this->shop->contact_tags( 'M2' ) );
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_refund_that_failed_after_two_merges_still_leaves_a_tag_another_order_gives(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->world->resolver->confirm_email( 4 );
+		$this->buy( 50, 4, 2 );
+		$this->buy( 52, 4, 1 );
+
+		$this->shop->crm->merge_contact( 'C4', 'M1' );
+		$this->shop->world->resolver->store_id( 4, 'M1' );
+		$this->buy( 51, 0, 2 );
+		$this->shop->users[4]->user_email = 'new@example.com';
+		$this->shop->crm->merge_contact( 'M1', 'M2' );
+
+		foreach ( array( 50, 52 ) as $id ) {
+			$this->shop->crm->tags_missing = true;
+			$this->shop->refund( $id );
+			$this->shop->crm->tags_missing = false;
+			$this->shop->store->settle_order_tags( $id );
+		}
+
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'M2' ) );
 	}
 
 	public function test_a_refund_after_a_merge_links_a_confirmed_user_to_the_contact_that_is_left(): void {

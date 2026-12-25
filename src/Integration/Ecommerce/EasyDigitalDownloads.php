@@ -283,19 +283,22 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	}
 
 	private function is_tagged_for( int $payment_id, int $user_id ): bool {
-		return isset( $this->record_of( $payment_id )['users'][ $user_id ] );
+		$record = $this->record_of( $payment_id );
+
+		return ! $record['legacy'] && isset( $record['users'][ $user_id ] );
 	}
 
 	/**
-	 * @return array{buyer: int, users: array<array-key, mixed>}
+	 * @return array{legacy: bool, buyer: int, users: array<array-key, mixed>}
 	 */
 	private function record_of( int $payment_id ): array {
 		$record = edd_get_payment_meta( $payment_id, PurchaseTags::META_RECORD, true );
 		$record = is_array( $record ) ? $record : array();
 
 		return array(
-			'buyer' => (int) ( $record['buyer'] ?? 0 ),
-			'users' => (array) ( $record['users'] ?? array() ),
+			'legacy' => ! empty( $record['legacy'] ),
+			'buyer'  => (int) ( $record['buyer'] ?? 0 ),
+			'users'  => (array) ( $record['users'] ?? array() ),
 		);
 	}
 
