@@ -60,6 +60,10 @@ final class UserSync {
 		add_action( 'password_reset', array( $this, 'on_email_link_used' ) );
 		add_action( 'wpmu_activate_user', array( $this, 'on_email_link_used' ) );
 
+		// WooCommerce passes only the user ID, and fires this in the same request
+		// that checked the proof against the account's current address.
+		add_action( 'woocommerce_customer_email_verified', array( $this, 'on_email_link_used' ) );
+
 		add_action(
 			self::HOOK_PUSH,
 			function ( int $user_id, array $overrides = array() ): void {

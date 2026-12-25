@@ -36,8 +36,9 @@ rejects a malformed date will otherwise fail the whole write.
 
 A user is linked to a contact that was already in the CRM once their email
 address is confirmed. Following a set-password or reset-password link does that,
-and so does a network activation link. Until then the user keeps the tags they
-earn on the site, such as purchase and registration tags.
+and so does a network activation link or WooCommerce's own link to confirm an
+email address. Until then the user keeps the tags they earn on the site, such as
+purchase and registration tags.
 
 To confirm an address yourself, use Confirm email on the user's profile. Tools
 has the same action for every current user, which suits a site whose users

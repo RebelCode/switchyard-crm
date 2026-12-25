@@ -124,6 +124,30 @@ final class EmailConfirmationTest extends TestCase {
 		$this->assertSame( 'C6', $this->shop->world->resolver->resolve( 6, true ) );
 	}
 
+	public function test_a_woocommerce_email_verification_confirms_the_current_address_only(): void {
+		$callbacks = array();
+
+		Functions\when( 'add_action' )->alias(
+			static function ( string $hook, callable $callback ) use ( &$callbacks ): bool {
+				$callbacks[ $hook ] = $callback;
+
+				return true;
+			}
+		);
+
+		$this->shop->world->users->register_hooks();
+		$this->assertArrayHasKey( 'woocommerce_customer_email_verified', $callbacks );
+
+		$callbacks['woocommerce_customer_email_verified']( 4 );
+
+		$this->assertSame( 'C1', $this->shop->world->resolver->cached_id( 4 ) );
+		$this->assertSame( array( '99' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->users[4]->user_email = 'other@example.com';
+
+		$this->assertFalse( $this->shop->world->resolver->email_confirmed( 4 ) );
+	}
+
 	public function test_a_new_user_is_linked_to_the_contact_their_registration_created(): void {
 		$this->shop->user( 7, 'new@example.com' );
 
