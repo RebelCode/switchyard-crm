@@ -17,7 +17,7 @@ use WP_User;
  * take back. When an order is refunded, the tags it answers for go to the other
  * paid orders that give them, and only the rest are removed.
  *
- * @phpstan-type Record array{tagged: bool, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
+ * @phpstan-type Record array{tagged: bool, buyer: int, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
  */
 final class PurchaseTags {
 
@@ -54,6 +54,20 @@ final class PurchaseTags {
 		if ( null !== $purchase ) {
 			$record            = $this->record( $purchase );
 			$record['created'] = $contact_id;
+
+			$this->save( $purchase, $record );
+		}
+	}
+
+	/**
+	 * Notes the user who made an order, 0 when that isn't known.
+	 */
+	public function made_by( OrderStore $store, int $order_id, int $user_id ): void {
+		$purchase = $store->purchase( $order_id );
+
+		if ( null !== $purchase ) {
+			$record          = $this->record( $purchase );
+			$record['buyer'] = $user_id;
 
 			$this->save( $purchase, $record );
 		}
@@ -571,6 +585,7 @@ final class PurchaseTags {
 		$record = array_merge(
 			array(
 				'tagged'   => false,
+				'buyer'    => 0,
 				'created'  => '',
 				'contact'  => '',
 				'address'  => '',

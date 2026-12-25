@@ -119,6 +119,13 @@ final class UserSync {
 			$this->queue->dispatch( 'switchyard_refresh_user_tags', array( $user_id ) );
 		}
 
+		/**
+		 * Fires once a user has shown that they own their email address.
+		 *
+		 * @param int $user_id User ID.
+		 */
+		do_action( 'switchyard_email_confirmed', $user_id );
+
 		return true;
 	}
 

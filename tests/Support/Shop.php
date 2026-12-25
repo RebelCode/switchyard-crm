@@ -39,13 +39,16 @@ final class Shop {
 	/** @var array<string, mixed> Settings of both store integrations. */
 	public array $options = array();
 
-	/** @var array<int, array{status: string, user_id: int, email: string, completed: string, items: array<int, array{id: int, status: string}>, meta: array<string, mixed>}> EDD payments. */
+	/** @var array<int, array{status: string, user_id: int, parent?: int, email: string, completed: string, items: array<int, array{id: int, status: string}>, meta: array<string, mixed>}> EDD payments. */
 	public array $payments = array();
 
 	/** @var array<string, mixed> */
 	public array $settings = array( 'async_sync' => false );
 
 	public bool $hold_jobs = false;
+
+	/** Who is logged in, 0 for nobody. */
+	public int $session = 0;
 
 	/** @var list<array{0: string, 1: array<mixed>}> */
 	public array $held = array();
@@ -135,6 +138,7 @@ final class Shop {
 				return true;
 			}
 		);
+		Functions\when( 'get_current_user_id' )->alias( fn (): int => $this->session );
 		Functions\when( 'get_permalink' )->justReturn( false );
 		Functions\when( 'get_post_meta' )->alias(
 			fn ( int $id, string $key ) => PostMetaBox::META_PURCHASE_TAGS === $key ? ( $this->products[ $id ] ?? '' ) : ''
@@ -160,6 +164,7 @@ final class Shop {
 	private function stub_edd(): void {
 		$field = fn ( string $key ): callable => fn ( int $id ) => $this->payments[ $id ][ $key ] ?? '';
 
+		Functions\when( 'edd_get_order' )->alias( fn ( int $id ) => (object) array( 'parent' => $this->payments[ $id ]['parent'] ?? 0 ) );
 		Functions\when( 'edd_get_payment_status' )->alias( $field( 'status' ) );
 		Functions\when( 'edd_get_payment_user_id' )->alias( $field( 'user_id' ) );
 		Functions\when( 'edd_get_payment_user_email' )->alias( $field( 'email' ) );
@@ -223,6 +228,7 @@ final class Shop {
 			'switchyard_sync_payment'         => array( $this->edd, 'sync_payment' ),
 			'switchyard_settle_payment_tags'  => array( $this->edd, 'settle_payment_tags' ),
 			'switchyard_settle_edd_user'      => array( $this->edd, 'settle_user_payments' ),
+			'switchyard_email_confirmed'      => array( $this->edd, 'on_user_verified' ),
 			'switchyard_apply_tags_async'     => array( $this->world->users, 'apply_tags_creating_contact' ),
 			'switchyard_remove_tags_async'    => array( $this->world->tags, 'remove_tags' ),
 			'switchyard_moving_kept_tags'     => array( $this->world->purchases, 'on_kept_tags_moving' ),
@@ -314,14 +320,20 @@ final class Shop {
 		$this->store->on_refund( $id, $id + 1000 );
 	}
 
-	/** @param list<int> $download_ids */
-	public function edd_buy( int $id, int $user_id, string $email, array $download_ids ): void {
-		$this->edd_checkout( $id, $user_id, $email, $download_ids );
+	/**
+	 * @param list<int> $download_ids
+	 * @param int|null  $session Who is logged in, when that isn't the user EDD puts the payment on.
+	 */
+	public function edd_buy( int $id, int $user_id, string $email, array $download_ids, ?int $session = null ): void {
+		$this->edd_checkout( $id, $user_id, $email, $download_ids, $session );
 		$this->edd_move( $id, 'complete' );
 	}
 
-	/** @param list<int> $download_ids */
-	public function edd_checkout( int $id, int $user_id, string $email, array $download_ids ): void {
+	/**
+	 * @param list<int> $download_ids
+	 * @param int|null  $session Who is logged in, when that isn't the user EDD puts the payment on.
+	 */
+	public function edd_checkout( int $id, int $user_id, string $email, array $download_ids, ?int $session = null ): void {
 		$items = array();
 
 		foreach ( $download_ids as $download_id ) {
@@ -339,6 +351,14 @@ final class Shop {
 			'items'     => $items,
 			'meta'      => array(),
 		);
+
+		$this->session = $session ?? $user_id;
+
+		if ( method_exists( $this->edd, 'on_payment_built' ) ) {
+			$this->edd->on_payment_built( $id );
+		}
+
+		$this->session = 0;
 	}
 
 	/** Like EDD, it only completes a payment once, whatever happens to it later. */
@@ -365,15 +385,20 @@ final class Shop {
 		$this->user_meta[ $user_id ]['_edd_pending_verification'] = '1';
 	}
 
-	/** Like EDD, it hands the user the guest orders under their address before the hook reaches the plugin. */
-	public function edd_verify( int $user_id ): void {
-		unset( $this->user_meta[ $user_id ]['_edd_pending_verification'] );
-
+	/** What EDD does with the guest orders under a user's address, on verification or, before 3.7.1, at once. */
+	public function edd_attach( int $user_id ): void {
 		foreach ( $this->payments as $id => $payment ) {
 			if ( 0 === $payment['user_id'] && 0 === strcasecmp( $payment['email'], $this->users[ $user_id ]->user_email ) ) {
 				$this->payments[ $id ]['user_id'] = $user_id;
 			}
 		}
+	}
+
+	/** Like EDD, it hands the user the guest orders under their address before the hook reaches the plugin. */
+	public function edd_verify( int $user_id ): void {
+		unset( $this->user_meta[ $user_id ]['_edd_pending_verification'] );
+
+		$this->edd_attach( $user_id );
 
 		if ( method_exists( $this->edd, 'on_user_verified' ) ) {
 			$this->edd->on_user_verified( $user_id );

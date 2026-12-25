@@ -31,9 +31,6 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 
 	public const HOOK_SETTLE_USER = 'switchyard_settle_edd_user';
 
-	/** The user EDD put a payment on without them having shown it is theirs. */
-	private const META_UNPROVEN = '_switchyard_unproven_user';
-
 	private const PAID_STATUSES = array( 'publish', 'complete', 'completed', 'partially_refunded', 'edd_subscription' );
 
 	private const REVERSED_STATUSES = array( 'refunded', 'revoked', 'failed', 'abandoned', 'cancelled' );
@@ -41,6 +38,9 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	private ContactResolver $resolver;
 	private GuestSync $guests;
 	private PurchaseTags $purchases;
+
+	/** @var array<int, bool> Users who registered during this request. */
+	private array $registered = array();
 
 	public function __construct( UserSync $sync, TagEngine $tags, Queue $queue, Features $features, Logger $logger, ContactResolver $resolver, GuestSync $guests, PurchaseTags $purchases ) {
 		$this->resolver  = $resolver;
@@ -64,12 +64,19 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	}
 
 	public function register_hooks(): void {
+		add_action( 'user_register', array( $this, 'on_user_registered' ) );
+
+		// EDD can create the buyer's account on the second one, at 10.
+		add_action( 'edd_insert_payment', array( $this, 'on_payment_built' ), 20 );
+		add_action( 'edd_built_order', array( $this, 'on_payment_built' ), 20 );
+
 		add_action( 'edd_complete_purchase', array( $this, 'on_complete' ), 20 );
 		add_action( 'edd_update_payment_status', array( $this, 'on_status_changed' ), 20, 3 );
 		add_action( 'edd_post_refund_payment', array( $this, 'on_refund' ), 20 );
 
 		// EDD hands the user the guest orders under their address at 10.
 		add_action( 'edd_post_set_user_to_active', array( $this, 'on_user_verified' ), 20 );
+		add_action( 'switchyard_email_confirmed', array( $this, 'on_user_verified' ) );
 
 		add_action( self::HOOK_SYNC_PAYMENT, array( $this, 'sync_payment' ) );
 		add_action( self::HOOK_SETTLE_TAGS, array( $this, 'settle_payment_tags' ) );
@@ -89,6 +96,25 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 		);
 
 		return $fields;
+	}
+
+	public function on_user_registered( int $user_id ): void {
+		$this->registered[ $user_id ] = true;
+	}
+
+	/**
+	 * Notes who made a payment, while the request that made it can still tell:
+	 * the user who is logged in, or whose account this checkout has just created.
+	 */
+	public function on_payment_built( int $payment_id ): void {
+		$this->guard(
+			function () use ( $payment_id ): void {
+				$user_id = max( 0, (int) edd_get_payment_user_id( $payment_id ) );
+				$made_it = $user_id > 0 && ( get_current_user_id() === $user_id || isset( $this->registered[ $user_id ] ) );
+
+				$this->purchases->made_by( $this, $payment_id, $made_it ? $user_id : 0 );
+			}
+		);
 	}
 
 	public function on_complete( int $payment_id ): void {
@@ -169,39 +195,22 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	}
 
 	/**
-	 * The user has followed the link EDD sent to their address, or an
-	 * administrator vouched for them.
+	 * EDD or this plugin takes the user's address as confirmed, so more of their
+	 * payments can count as theirs.
 	 */
 	public function on_user_verified( int $user_id ): void {
-		$this->guard(
-			function () use ( $user_id ): void {
-				$user = get_userdata( $user_id );
-
-				if ( ! $user instanceof WP_User ) {
-					return;
-				}
-
-				$this->store_customer_stats( $user_id, $user->user_email );
-
-				// The account can have had another address when EDD put a payment on it,
-				// so only those made with the one it has now are proven. This can't wait
-				// for the job, by when the address can have changed again.
-				foreach ( $this->payments_with( 'user_id', '_edd_payment_user_id', $user_id ) as $payment_id ) {
-					if ( ! $this->is_tagged_for( $payment_id, $user_id ) ) {
-						$proven = 0 === strcasecmp( (string) edd_get_payment_user_email( $payment_id ), $user->user_email );
-
-						$this->save_purchase_meta( $payment_id, array( self::META_UNPROVEN => $proven ? 0 : $user_id ) );
-					}
-				}
-
-				$this->queue->dispatch( self::HOOK_SETTLE_USER, array( $user_id ) );
-			}
-		);
+		$this->queue->dispatch( self::HOOK_SETTLE_USER, array( $user_id ) );
 	}
 
 	public function settle_user_payments( int $user_id ): void {
 		$this->guard(
 			function () use ( $user_id ): void {
+				$user = get_userdata( $user_id );
+
+				if ( $user instanceof WP_User && $this->resolver->email_confirmed( $user_id ) ) {
+					$this->store_customer_stats( $user_id, $user->user_email );
+				}
+
 				foreach ( $this->purchase_ids( $user_id, array(), '' ) as $payment_id ) {
 					$this->settle_payment_tags( $payment_id );
 					$this->purchases->give_to_user( $this, $payment_id );
@@ -231,10 +240,11 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	/**
 	 * The account a payment belongs to, or 0 for a guest.
 	 *
-	 * EDD can put a guest's payment on whichever account has the address they
-	 * typed, and has that account verify it before it shows them anything. Until
-	 * then it is a guest's, unless it was tagged as the account's own before. It
-	 * stays a guest's when the account verified another address.
+	 * EDD puts a payment on whichever account or customer record has the address
+	 * the buyer typed, which says nothing about who that account is. So it only
+	 * counts as the account's when there is proof, and never while EDD itself is
+	 * waiting for the account to be verified. What an account was already tagged
+	 * for stays its own.
 	 */
 	private function buyer_id( int $payment_id ): int {
 		$user_id = max( 0, (int) edd_get_payment_user_id( $payment_id ) );
@@ -243,15 +253,60 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 			return $user_id;
 		}
 
-		$pending = function_exists( 'edd_user_pending_verification' ) && edd_user_pending_verification( $user_id );
+		if ( function_exists( 'edd_user_pending_verification' ) && edd_user_pending_verification( $user_id ) ) {
+			return 0;
+		}
 
-		return $pending || (int) edd_get_payment_meta( $payment_id, self::META_UNPROVEN, true ) === $user_id ? 0 : $user_id;
+		return $this->is_proven( $payment_id, $user_id ) ? $user_id : 0;
+	}
+
+	/**
+	 * Whether the user was there when the payment was made, or the one it renews,
+	 * or has confirmed the address it was made with.
+	 */
+	private function is_proven( int $payment_id, int $user_id ): bool {
+		if ( $user_id === $this->record_of( $payment_id )['buyer'] ) {
+			return true;
+		}
+
+		$parent_id = $this->parent_id( $payment_id );
+
+		if ( $parent_id > 0 && ( $user_id === $this->record_of( $parent_id )['buyer'] || $this->is_tagged_for( $parent_id, $user_id ) ) ) {
+			return true;
+		}
+
+		$user = get_userdata( $user_id );
+
+		return $user instanceof WP_User
+			&& 0 === strcasecmp( (string) edd_get_payment_user_email( $payment_id ), $user->user_email )
+			&& $this->resolver->email_confirmed( $user_id );
 	}
 
 	private function is_tagged_for( int $payment_id, int $user_id ): bool {
-		$record = edd_get_payment_meta( $payment_id, PurchaseTags::META_RECORD, true );
+		return isset( $this->record_of( $payment_id )['users'][ $user_id ] );
+	}
 
-		return is_array( $record ) && isset( $record['users'][ $user_id ] );
+	/**
+	 * @return array{buyer: int, users: array<array-key, mixed>}
+	 */
+	private function record_of( int $payment_id ): array {
+		$record = edd_get_payment_meta( $payment_id, PurchaseTags::META_RECORD, true );
+		$record = is_array( $record ) ? $record : array();
+
+		return array(
+			'buyer' => (int) ( $record['buyer'] ?? 0 ),
+			'users' => (array) ( $record['users'] ?? array() ),
+		);
+	}
+
+	private function parent_id( int $payment_id ): int {
+		if ( ! function_exists( 'edd_get_order' ) ) {
+			return (int) wp_get_post_parent_id( $payment_id );
+		}
+
+		$order = edd_get_order( $payment_id );
+
+		return is_object( $order ) ? (int) ( $order->parent ?? 0 ) : 0;
 	}
 
 	/**

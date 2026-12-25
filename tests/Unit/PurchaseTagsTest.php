@@ -98,6 +98,11 @@ final class PurchaseTagsTest extends TestCase {
 		$this->shop->crm->tags['C1']                    = array( '99' );
 	}
 
+	/** @return list<string> Without the one the contact had anyway. */
+	private function purchase_tags_of_user(): array {
+		return array_values( array_diff( $this->shop->user_tags( 4 ), array( '99' ) ) );
+	}
+
 	/**
 	 * @dataProvider crm_kinds
 	 */
@@ -118,85 +123,149 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 	}
 
-	/** @return array<string, array{0: bool, 1: int}> */
-	public function attached_orders(): array {
+	/** @return array<string, array{0: bool, 1: int, 2: bool}> */
+	public function guest_payments(): array {
 		return array(
-			'tags, attached at checkout'      => array( false, 4 ),
-			'tags, attached on verification'  => array( false, 0 ),
-			'lists, attached at checkout'     => array( true, 4 ),
-			'lists, attached on verification' => array( true, 0 ),
+			'tags, attached at checkout'              => array( false, 4, false ),
+			'tags, attached on verification'          => array( false, 0, false ),
+			'lists, attached at checkout'             => array( true, 4, false ),
+			'lists, attached on verification'         => array( true, 0, false ),
+			'tags, confirmed here before EDD was'     => array( false, 4, true ),
+			'lists, confirmed here before EDD was'    => array( true, 0, true ),
 		);
 	}
 
 	/**
-	 * @dataProvider attached_orders
+	 * EDD's word alone isn't enough: its link doesn't say which address it was sent to.
+	 *
+	 * @dataProvider guest_payments
 	 */
-	public function test_an_account_gets_its_edd_tags_once_verified_and_loses_them_on_a_refund( bool $lists_only, int $attached_to ): void {
+	public function test_an_account_gets_the_tags_of_guest_payments_once_its_address_is_confirmed( bool $lists_only, int $attached_to, bool $confirmed_first ): void {
 		$this->open_shop( $lists_only );
 		$this->pending_account();
-		$this->shop->edd_buy( 70, $attached_to, 'buyer@example.com', array( 2 ) );
-		$this->shop->edd_buy( 71, $attached_to, 'buyer@example.com', array( 1, 2 ) );
+		$this->shop->edd_buy( 70, $attached_to, 'Buyer@Example.com', array( 2 ), 0 );
+		$this->shop->edd_buy( 71, $attached_to, 'buyer@example.com', array( 1, 2 ), 0 );
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 
-		$this->shop->edd_verify( 4 );
-		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+		if ( $confirmed_first ) {
+			$this->shop->world->users->confirm_email( 4 );
+			$this->shop->edd_verify( 4 );
+		} else {
+			$this->shop->edd_verify( 4 );
+			$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+			$this->shop->world->users->confirm_email( 4 );
+		}
+
+		$this->assertSame( array( '10', '20' ), $this->purchase_tags_of_user() );
 
 		$this->shop->edd_refund( 71 );
-		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20' ), $this->purchase_tags_of_user() );
 
 		$this->shop->edd_refund( 70 );
-		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->purchase_tags_of_user() );
 	}
 
 	/**
-	 * EDD's link verifies whichever address the account has by then, and leaves
-	 * the payments it already attached where they are.
+	 * Someone registers, a stranger buys as a guest, the address of the account
+	 * changes and EDD verifies it, in every order that is possible.
 	 *
-	 * @dataProvider crm_kinds
+	 * @return array<string, array{0: list<string>, 1: string, 2: string, 3: bool, 4: bool}>
 	 */
-	public function test_an_account_that_verifies_another_address_gets_nothing_from_payments_it_did_not_make( bool $lists_only ): void {
+	public function takeovers(): array {
+		$orders = array();
+		$steps  = array( 'register', 'buy', 'change', 'verify' );
+
+		foreach ( $steps as $a ) {
+			foreach ( array_diff( $steps, array( $a ) ) as $b ) {
+				foreach ( array_diff( $steps, array( $a, $b ) ) as $c ) {
+					$order = array_merge( array( $a, $b, $c ), array_values( array_diff( $steps, array( $a, $b, $c ) ) ) );
+
+					if ( in_array( $order[0], array( 'register', 'buy' ), true ) && ( 'buy' !== $order[0] || 'register' === $order[1] ) ) {
+						$orders[] = $order;
+					}
+				}
+			}
+		}
+
+		$cases = array();
+
+		foreach ( $orders as $order ) {
+			foreach ( array( array( 'buyer@example.com', 'own@example.com' ), array( 'own@example.com', 'buyer@example.com' ) ) as list( $from, $to ) ) {
+				foreach ( array( 'attached on verification' => false, 'attached at once' => true ) as $when => $at_once ) {
+					foreach ( array( 'tags' => false, 'lists' => true ) as $kind => $lists_only ) {
+						$cases[ implode( ', ', $order ) . ", $from to $to, $when, $kind" ] = array( $order, $from, $to, $at_once, $lists_only );
+					}
+				}
+			}
+		}
+
+		return $cases;
+	}
+
+	/**
+	 * @dataProvider takeovers
+	 *
+	 * @param list<string> $order
+	 */
+	public function test_an_account_never_gets_the_tags_of_a_strangers_payment( array $order, string $from, string $to, bool $at_once, bool $lists_only ): void {
 		$this->open_shop( $lists_only );
 		$this->shop->options['refund_tags'] = array( '99' );
-		$this->pending_account();
-		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
-		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 1 ) );
-		$this->shop->edd_checkout( 72, 4, 'buyer@example.com', array( 1 ) );
+		$bought                             = 0;
 
-		$this->shop->users[4]->user_email = 'other@example.com';
-		$this->shop->hold_jobs            = true;
-		$this->shop->edd_verify( 4 );
-		$this->shop->users[4]->user_email = 'buyer@example.com';
-		$this->shop->run_held_jobs();
-		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$buy = function () use ( &$bought ): void {
+			// EDD also knows a customer by the addresses they had before.
+			$this->shop->edd_buy( 70 + $bought, isset( $this->shop->users[4] ) ? 4 : 0, 'buyer@example.com', array( 1, 2 ), 0 );
+			++$bought;
+		};
+
+		foreach ( $order as $step ) {
+			if ( 'register' === $step ) {
+				$this->shop->user( 4, $from );
+				$this->shop->edd_set_pending( 4 );
+
+				if ( 'own@example.com' === $from ) {
+					$this->shop->world->users->confirm_email( 4 );
+				}
+			} elseif ( 'buy' === $step ) {
+				$buy();
+			} elseif ( 'change' === $step ) {
+				$this->shop->users[4]->user_email = $to;
+
+				if ( 'own@example.com' === $to ) {
+					$this->shop->world->users->confirm_email( 4 );
+				}
+			} else {
+				$this->shop->edd_verify( 4 );
+			}
+
+			if ( $at_once && isset( $this->shop->users[4] ) ) {
+				$this->shop->edd_attach( 4 );
+			}
+
+			$this->assertSame( array(), $this->shop->user_tags( 4 ), $step );
+		}
+
+		$buy();
+		$this->assertSame( array(), $this->shop->user_tags( 4 ), 'Bought later.' );
 
 		$this->shop->edd_move( 70, 'revoked' );
 		$this->shop->edd_move( 70, 'complete' );
-		$this->shop->edd_move( 72, 'complete' );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ), 'Paid again.' );
+		$this->assertSame( array( '10', '20' ), $this->shop->contact_tags( $this->shop->crm->contacts['buyer@example.com'] ) );
+
+		$this->shop->edd_refund( 70 );
 		$this->shop->edd_refund( 71 );
-		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
-		$this->assertSame( array( '10', '20', '99' ), $this->shop->contact_tags( 'C1' ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ), 'Refunded.' );
 	}
 
-	public function test_a_payment_counts_once_the_account_verifies_the_address_it_was_made_with(): void {
-		$this->pending_account();
-		$this->shop->edd_buy( 70, 4, 'Buyer@Example.com', array( 2 ) );
-
-		$this->shop->users[4]->user_email = 'other@example.com';
-		$this->shop->edd_verify( 4 );
-		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
-
-		$this->shop->users[4]->user_email = 'buyer@example.com';
-		$this->shop->edd_set_pending( 4 );
-		$this->shop->edd_verify( 4 );
-		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
-	}
-
-	public function test_a_verified_account_keeps_getting_tags_for_payments_with_another_billing_address(): void {
+	public function test_a_user_who_was_logged_in_gets_tags_whatever_billing_address_they_used(): void {
 		$this->shop->user( 4, 'buyer@example.com' );
 		$this->shop->edd_buy( 70, 4, 'billing@example.com', array( 2 ) );
 		$this->shop->edd_set_pending( 4 );
-		$this->shop->edd_verify( 4 );
 		$this->shop->edd_buy( 71, 4, 'billing@example.com', array( 1 ) );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_verify( 4 );
 		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
 
 		$this->shop->edd_move( 70, 'revoked' );
@@ -206,14 +275,160 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
 	}
 
-	public function test_an_account_cannot_keep_a_tag_because_of_a_payment_that_is_not_its_own(): void {
+	/** @return array<string, array{0: bool}> */
+	public function sessions(): array {
+		return array(
+			'and logged in'     => array( true ),
+			'but not logged in' => array( false ),
+		);
+	}
+
+	/**
+	 * @dataProvider sessions
+	 */
+	public function test_an_account_that_is_created_by_a_checkout_gets_its_tags( bool $logged_in ): void {
+		$this->shop->edd_checkout( 70, 0, 'buyer@example.com', array( 2 ) );
+
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd->on_user_registered( 4 );
+		$this->shop->payments[70]['user_id'] = 4;
+		$this->shop->session                 = $logged_in ? 4 : 0;
+		$this->shop->edd->on_payment_built( 70 );
+		$this->shop->edd_move( 70, 'complete' );
+
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_an_account_registered_in_another_request_gets_nothing_from_a_guest_payment(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ), 0 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: string, 1: bool, 2: list<string>}> */
+	public function added_payments(): array {
+		return array(
+			'their confirmed address'   => array( 'buyer@example.com', true, array( '20' ) ),
+			'their unconfirmed address' => array( 'buyer@example.com', false, array() ),
+			'another address'           => array( 'billing@example.com', true, array() ),
+		);
+	}
+
+	/**
+	 * An administrator picks a customer record, and EDD fills in the account that is on it.
+	 *
+	 * @dataProvider added_payments
+	 *
+	 * @param list<string> $tags
+	 */
+	public function test_a_payment_an_administrator_adds_counts_for_a_confirmed_address( string $email, bool $confirmed, array $tags ): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+
+		if ( $confirmed ) {
+			$this->shop->world->users->confirm_email( 4 );
+		}
+
+		$this->shop->edd_buy( 70, 4, $email, array( 2 ), 1 );
+
+		$this->assertSame( $tags, $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( $this->shop->crm->contacts[ $email ] ) );
+	}
+
+	/** @return array<string, array{0: int, 1: list<string>}> */
+	public function first_payments(): array {
+		return array(
+			'made by the user'  => array( 4, array( '20' ) ),
+			'made by a guest'   => array( 0, array() ),
+		);
+	}
+
+	/**
+	 * @dataProvider first_payments
+	 *
+	 * @param list<string> $tags
+	 */
+	public function test_a_renewal_belongs_to_whoever_made_the_first_payment( int $session, array $tags ): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'billing@example.com', array( 2 ), $session );
+		$this->shop->edd_checkout( 71, 4, 'billing@example.com', array( 2 ), 0 );
+		$this->shop->payments[71]['parent'] = 70;
+		$this->shop->edd_move( 71, 'complete' );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( $tags, $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_payment_started_on_an_earlier_version_counts_for_a_confirmed_address(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+
+		foreach ( array( 70, 71 ) as $id ) {
+			$this->shop->edd_checkout( $id, 4, 'buyer@example.com', array( 1 === $id % 2 ? 1 : 2 ) );
+			$this->shop->payments[ $id ]['meta'] = array();
+		}
+
+		$this->shop->edd_move( 70, 'complete' );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+
+		$this->shop->world->users->confirm_email( 4 );
+		$this->shop->edd_move( 71, 'complete' );
+		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_payment_an_earlier_version_tagged_an_account_for_stays_theirs(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'billing@example.com', array( 2 ) );
+		$this->shop->payments[70]['meta'] = array();
+
+		$this->shop->edd_move( 70, 'on_hold' );
+		$this->shop->edd_move( 70, 'complete' );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_move( 70, 'revoked' );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_move( 70, 'complete' );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_payment_started_as_a_user_and_finished_as_a_guest_is_a_guests(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_checkout( 70, 4, 'buyer@example.com', array( 2 ) );
+
+		// EDD picks up the same payment when a checkout is tried again.
+		$this->shop->payments[70]['user_id'] = 0;
+		$this->shop->edd->on_payment_built( 70 );
+		$this->shop->payments[70]['user_id'] = 4;
+		$this->shop->edd_move( 70, 'complete' );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: bool}> */
+	public function sharing(): array {
+		return array(
+			'waiting for EDD' => array( true ),
+			'never proven'    => array( false ),
+		);
+	}
+
+	/**
+	 * @dataProvider sharing
+	 */
+	public function test_an_account_cannot_keep_a_tag_because_of_a_payment_that_is_not_its_own( bool $pending ): void {
 		$this->shop->user( 4, 'buyer@example.com' );
 		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
-		$this->shop->edd_set_pending( 4 );
+
+		if ( $pending ) {
+			$this->shop->edd_set_pending( 4 );
+		}
 
 		// Paid, but its tags are still queued.
 		$this->shop->hold_jobs = true;
-		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 2 ), 0 );
 		$this->shop->hold_jobs = false;
 
 		$this->shop->edd_refund( 70 );
