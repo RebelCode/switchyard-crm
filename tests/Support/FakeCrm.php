@@ -106,6 +106,10 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 	}
 
 	public function remove_tags( string $contact_id, array $tag_ids ): void {
+		if ( $this->down ) {
+			throw new CrmException( 'Down.' );
+		}
+
 		$this->tags[ $contact_id ] = array_values( array_diff( $this->tags[ $contact_id ] ?? array(), $tag_ids ) );
 	}
 

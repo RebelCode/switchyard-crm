@@ -5,6 +5,14 @@ declare( strict_types=1 );
 // Just enough of WooCommerce's order API to run orders through their statuses.
 // phpcs:disable Generic.Files.OneObjectStructurePerFile
 
+if ( ! class_exists( 'WooCommerce' ) ) {
+	class WooCommerce {}
+}
+
+if ( ! class_exists( 'Easy_Digital_Downloads' ) ) {
+	class Easy_Digital_Downloads {}
+}
+
 if ( ! class_exists( 'WC_Order_Item_Product' ) ) {
 	class WC_Order_Item_Product {
 

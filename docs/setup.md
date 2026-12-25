@@ -52,14 +52,16 @@ for the current site only, while a link the user followed counts on every site. 
 site with its own email verification can use the `switchyard_user_email_confirmed`
 filter.
 
-## WooCommerce purchase tags
+## Purchase tags
 
-Purchase tags are applied when WooCommerce counts the order as paid, once per
-order. With the refund setting on, they are removed when a paid order is
-refunded, cancelled or fails. A tag stays if the contact had it before the order,
+Purchase tags are applied when WooCommerce counts the order as paid, or Easy
+Digital Downloads completes the payment, once per order. With the refund setting
+on, they are removed when a paid order is refunded. In WooCommerce that includes
+orders that are cancelled or fail. A tag stays if the contact had it before the order,
 or if another paid order gives it. A partial refund removes only the tags of
 products refunded in full. Refunds go by the tags the order gave at the time, so
-later changes to a product's tags don't affect them.
+later changes to a product's tags don't affect them, and they reach the contact
+the order tagged even if the customer has changed email since.
 
 Brevo, Klaviyo and MailerLite use lists or groups, and the plugin goes by its own
 records of who is in them. The tag is removed from the user on this site as

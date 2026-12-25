@@ -1,0 +1,417 @@
+<?php
+
+declare( strict_types=1 );
+
+namespace Switchyard\Integration\Ecommerce;
+
+use Switchyard\Sync\ContactResolver;
+use Switchyard\Sync\TagEngine;
+use WP_User;
+
+/**
+ * Gives and takes back purchase tags, for every store.
+ *
+ * Each order records which tags it gave, and which of them it answers for on
+ * which contacts and users. A tag that was already there isn't the order's to
+ * take back. When an order is refunded, the tags it answers for go to the other
+ * paid orders that give them, and only the rest are removed.
+ *
+ * @phpstan-type Record array{tagged: bool, created: string, contact: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
+ */
+final class PurchaseTags {
+
+	public const META_RECORD = '_switchyard_order_tags';
+
+	/** The contact an order tagged, on its own so orders can be found by it. */
+	public const META_CONTACT = '_switchyard_tagged_contact';
+
+	private ContactResolver $resolver;
+	private TagEngine $tags;
+
+	/** @var array<string, OrderStore> */
+	private array $stores = array();
+
+	public function __construct( ContactResolver $resolver, TagEngine $tags ) {
+		$this->resolver = $resolver;
+		$this->tags     = $tags;
+	}
+
+	public function add_store( OrderStore $store ): void {
+		$this->stores[ $store->get_slug() ] = $store;
+	}
+
+	/**
+	 * Notes the contact an order was synced to, in case it was created for it.
+	 */
+	public function synced( OrderStore $store, int $order_id, string $contact_id ): void {
+		$purchase = $this->resolver->claim_created( $contact_id ) ? $store->purchase( $order_id ) : null;
+
+		if ( null !== $purchase ) {
+			$record            = $this->record( $purchase );
+			$record['created'] = $contact_id;
+
+			$this->save( $purchase, $record );
+		}
+	}
+
+	/**
+	 * Brings the customer's tags in line with where the order stands now. It
+	 * reads the order afresh, so running it twice or late is harmless.
+	 *
+	 * @param callable(): ?string $find_contact Returns the customer's contact, creating it when there is none.
+	 */
+	public function settle( OrderStore $store, int $order_id, callable $find_contact, bool $remove ): void {
+		$purchase = $store->purchase( $order_id );
+
+		if ( null === $purchase ) {
+			return;
+		}
+
+		if ( $purchase->paid && ! $purchase->legacy && ! $this->record( $purchase )['tagged'] ) {
+			$this->give( $purchase, $find_contact );
+		}
+
+		$purchase = $store->purchase( $order_id );
+
+		if ( null !== $purchase && $remove && ( $purchase->paid || $purchase->reversed ) ) {
+			$this->take_back( $purchase );
+		}
+	}
+
+	/**
+	 * @param callable(): ?string $find_contact
+	 */
+	private function give( Purchase $purchase, callable $find_contact ): void {
+		$tags   = $purchase->store->purchase_tags( $purchase->id );
+		$record = $this->record( $purchase );
+		$lines  = array(
+			'order' => array(),
+			'items' => array(),
+		);
+
+		if ( ! empty( $tags['all'] ) ) {
+			$contact_id = $find_contact();
+
+			// Finding the contact can have noted that it was created.
+			$purchase = null !== $contact_id ? $purchase->store->purchase( $purchase->id ) : null;
+
+			if ( null === $contact_id || null === $purchase ) {
+				return;
+			}
+
+			$known = $this->record( $purchase )['created'] === $contact_id ? $this->tag_ids( $purchase->status_tags ) : null;
+			$added = $this->tags->apply_to_contact( $contact_id, $tags['all'], $purchase->user_id, $known );
+
+			// Left unmarked, so the next status change tries again.
+			if ( null === $added ) {
+				return;
+			}
+
+			$record            = $this->record( $purchase->store->purchase( $purchase->id ) ?? $purchase );
+			$record['contact'] = $contact_id;
+			$lines             = $this->by_line( $tags );
+			$given             = $this->tag_ids( $tags['all'] );
+
+			// A tag that is only there because of another paid order belongs to
+			// both, so whichever is refunded last removes it.
+			$record['contacts'] = $this->merge( $record['contacts'], $contact_id, $added['contact'] );
+
+			foreach ( $this->others( $purchase, 'contacts', $contact_id ) as $other ) {
+				$shared             = $this->record( $other )['contacts'][ $contact_id ] ?? array();
+				$record['contacts'] = $this->merge( $record['contacts'], $contact_id, array_intersect( $given, $shared ) );
+			}
+
+			if ( $purchase->user_id > 0 ) {
+				$user            = (string) $purchase->user_id;
+				$record['users'] = $this->merge( $record['users'], $user, $added['user'] );
+
+				foreach ( $this->others( $purchase, 'users', $user ) as $other ) {
+					$shared          = $this->record( $other )['users'][ $user ] ?? array();
+					$record['users'] = $this->merge( $record['users'], $user, array_intersect( $given, $shared ) );
+				}
+			}
+		}
+
+		$record['tagged'] = true;
+		$record['order']  = $lines['order'];
+		$record['items']  = $lines['items'];
+
+		$this->save( $purchase, $record );
+	}
+
+	/**
+	 * Takes back the tags the order answers for but no longer gives, which is all
+	 * of them once it is reversed.
+	 */
+	private function take_back( Purchase $purchase ): void {
+		$record = $purchase->legacy ? $this->legacy_record( $purchase ) : $this->record( $purchase );
+
+		if ( null === $record ) {
+			return;
+		}
+
+		$left    = $this->given( $purchase );
+		$settled = array();
+
+		foreach ( array( 'contacts', 'users' ) as $kind ) {
+			foreach ( $record[ $kind ] as $holder => $owned ) {
+				$holder = (string) $holder;
+				$lost   = array_values( array_diff( $owned, $left ) );
+				$orphan = $this->hand_over( $purchase, $kind, $holder, $lost );
+
+				if ( ! empty( $orphan ) ) {
+					$removed = 'contacts' === $kind
+						? $this->tags->remove_from_contact( $holder, $orphan )
+						: $this->tags->remove_from_user( (int) $holder, $orphan );
+
+					if ( ! $removed ) {
+						return;
+					}
+				}
+
+				if ( ! empty( $lost ) ) {
+					$settled[] = array( $kind, $holder, $lost );
+				}
+			}
+		}
+
+		if ( empty( $settled ) && ! ( $purchase->reversed && $record['tagged'] ) ) {
+			return;
+		}
+
+		// Taking tags from the user can have moved others along with them.
+		if ( ! $purchase->legacy ) {
+			$record = $this->record( $purchase->store->purchase( $purchase->id ) ?? $purchase );
+		}
+
+		foreach ( $settled as list( $kind, $holder, $lost ) ) {
+			$record[ $kind ][ $holder ] = array_values( array_diff( $record[ $kind ][ $holder ] ?? array(), $lost ) );
+		}
+
+		$record['tagged'] = ! $purchase->reversed && $record['tagged'];
+
+		$this->save( $purchase, $record );
+	}
+
+	/**
+	 * Makes the other orders that give these tags answer for them.
+	 *
+	 * @param string       $kind   'contacts' or 'users'.
+	 * @param string       $holder Contact or user ID.
+	 * @param list<string> $tags
+	 * @return list<string> The tags no other order gives.
+	 */
+	private function hand_over( Purchase $purchase, string $kind, string $holder, array $tags ): array {
+		if ( empty( $tags ) ) {
+			return array();
+		}
+
+		$orphan = $tags;
+
+		foreach ( $this->others( $purchase, $kind, $holder ) as $other ) {
+			$shared = array_intersect( $tags, $this->given( $other ) );
+			$orphan = array_values( array_diff( $orphan, $shared ) );
+
+			// An order without a record answers for all of its tags anyway.
+			if ( ! empty( $shared ) && ! $other->legacy ) {
+				$record          = $this->record( $other );
+				$record[ $kind ] = $this->merge( $record[ $kind ], $holder, $shared );
+
+				if ( $record !== $this->record( $other ) ) {
+					$this->save( $other, $record );
+				}
+			}
+		}
+
+		return $orphan;
+	}
+
+	/**
+	 * Other orders that count towards what a contact or a user holds. A user's
+	 * orders count for the contact they are linked to, and the other way round.
+	 * The two can differ: a user with an unconfirmed email isn't linked to the
+	 * contact that has it, so guest orders under that email don't count as theirs.
+	 *
+	 * @param string $kind   'contacts' or 'users'.
+	 * @param string $holder Contact or user ID.
+	 * @return list<Purchase>
+	 */
+	private function others( Purchase $purchase, string $kind, string $holder ): array {
+		if ( 'users' === $kind ) {
+			$user_id    = (int) $holder;
+			$contact_id = $this->resolver->cached_id( $user_id ) ?? '';
+		} else {
+			$contact_id = $holder;
+			$user_id    = $this->resolver->cached_id( $purchase->user_id ) === $holder
+				? $purchase->user_id
+				: (int) $this->resolver->user_for_contact( $holder );
+		}
+
+		$others = array();
+
+		foreach ( $this->stores as $store ) {
+			if ( ! $store->is_available() ) {
+				continue;
+			}
+
+			foreach ( $store->purchase_ids( $user_id, $this->email_of( $purchase, $user_id, $contact_id ), $contact_id ) as $id ) {
+				$other = $store === $purchase->store && $id === $purchase->id ? null : $store->purchase( $id );
+
+				if ( null === $other || $other->reversed ) {
+					continue;
+				}
+
+				$record = $this->record( $other );
+
+				// An order that tagged another contact says nothing about this one.
+				if ( $record['tagged'] && $record['contact'] !== $contact_id && ( $user_id <= 0 || $other->user_id !== $user_id ) ) {
+					continue;
+				}
+
+				$others[] = $other;
+			}
+		}
+
+		return $others;
+	}
+
+	/**
+	 * The address to look for orders that have no record of their contact under.
+	 */
+	private function email_of( Purchase $purchase, int $user_id, string $contact_id ): string {
+		if ( '' === $contact_id ) {
+			return '';
+		}
+
+		$user = $user_id > 0 ? $user_id : $purchase->user_id;
+		$user = $user > 0 ? get_userdata( $user ) : false;
+
+		return $user instanceof WP_User ? $user->user_email : $purchase->email;
+	}
+
+	/**
+	 * The tag IDs an order gives as it stands. An order that wasn't tagged by this
+	 * version goes by the current settings, as long as it is paid.
+	 *
+	 * @return list<string>
+	 */
+	private function given( Purchase $purchase ): array {
+		$record = $this->record( $purchase );
+
+		if ( $purchase->reversed || ( ! $record['tagged'] && ! $purchase->legacy && ! $purchase->paid ) ) {
+			return array();
+		}
+
+		$lines = $record['tagged'] ? $record : $this->by_line( $purchase->store->purchase_tags( $purchase->id ) );
+		$items = array_diff_key( $lines['items'], array_flip( $purchase->refunded_items ) );
+
+		return array_values( array_unique( array_merge( $lines['order'], ...array_values( $items ) ) ) );
+	}
+
+	/**
+	 * What an order tagged by an earlier version would have recorded.
+	 *
+	 * @return Record|null Null when its contact can't be found.
+	 */
+	private function legacy_record( Purchase $purchase ): ?array {
+		$contact_id = $purchase->user_id > 0
+			? $this->resolver->writable_contact( $purchase->user_id )
+			: $this->resolver->resolve_by_email( $purchase->email );
+
+		if ( null === $contact_id ) {
+			return null;
+		}
+
+		$tags    = $purchase->store->purchase_tags( $purchase->id );
+		$record  = array_merge( $this->record( $purchase ), $this->by_line( $tags ) );
+		$tags    = $this->tag_ids( $tags['all'] );
+		$adapter = $this->tags->adapter();
+
+		$record['tagged']   = true;
+		$record['contact']  = $contact_id;
+		$record['contacts'] = array( $contact_id => null !== $adapter && $adapter->can_read_membership() ? $tags : array() );
+		$record['users']    = $purchase->user_id > 0 ? array( $purchase->user_id => $tags ) : array();
+
+		return $record;
+	}
+
+	/**
+	 * @return Record
+	 */
+	private function record( Purchase $purchase ): array {
+		/** @var Record $record */
+		$record = array_merge(
+			array(
+				'tagged'   => false,
+				'created'  => '',
+				'contact'  => '',
+				'order'    => array(),
+				'items'    => array(),
+				'contacts' => array(),
+				'users'    => array(),
+			),
+			$purchase->record
+		);
+
+		return $record;
+	}
+
+	/**
+	 * @param Record $record
+	 */
+	private function save( Purchase $purchase, array $record ): void {
+		$purchase->store->save_purchase_meta(
+			$purchase->id,
+			array(
+				self::META_RECORD  => $record,
+				self::META_CONTACT => $record['contact'],
+			)
+		);
+	}
+
+	/**
+	 * @param array<array-key, list<string>> $holders
+	 * @param array<string>                  $tags
+	 * @return array<array-key, list<string>>
+	 */
+	private function merge( array $holders, string $holder, array $tags ): array {
+		$holders[ $holder ] = array_values( array_unique( array_merge( $holders[ $holder ] ?? array(), $tags ) ) );
+
+		return $holders;
+	}
+
+	/**
+	 * Splits an order's tags into those of each item and those of the order as a
+	 * whole. A tag can be in both.
+	 *
+	 * @param array{all: list<string>, every_order: list<string>, items: array<int, list<string>>} $tags
+	 * @return array{order: list<string>, items: array<int, list<string>>} Tag IDs.
+	 */
+	private function by_line( array $tags ): array {
+		$all   = $this->tag_ids( $tags['all'] );
+		$items = array();
+
+		foreach ( $tags['items'] as $id => $item ) {
+			$items[ $id ] = array_values( array_intersect( $all, $this->tag_ids( $item ) ) );
+		}
+
+		$from_items = array_diff( array_merge( array(), ...array_values( $items ) ), $this->tag_ids( $tags['every_order'] ) );
+
+		return array(
+			'order' => array_values( array_diff( $all, $from_items ) ),
+			'items' => $items,
+		);
+	}
+
+	/**
+	 * Settings can hold labels, while the CRM and the user cache use IDs.
+	 *
+	 * @param list<string> $tags
+	 * @return list<string>
+	 */
+	private function tag_ids( array $tags ): array {
+		$adapter = $this->tags->adapter();
+
+		return null !== $adapter ? $adapter->resolve( $tags ) : array();
+	}
+}

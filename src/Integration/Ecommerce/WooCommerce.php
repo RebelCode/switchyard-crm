@@ -17,7 +17,6 @@ use Switchyard\Sync\TagEngine;
 use Switchyard\Sync\UserSync;
 use WC_Order;
 use WC_Order_Item_Product;
-use WP_User;
 
 /**
  * WooCommerce.
@@ -28,7 +27,7 @@ use WP_User;
  * object on the switchyard_order_synced hook, which is the documented way to do
  * something else with the order.
  */
-final class WooCommerce extends AbstractIntegration {
+final class WooCommerce extends AbstractIntegration implements OrderStore {
 
 	public const HOOK_SETTLE_TAGS = 'switchyard_settle_order_tags';
 
@@ -36,30 +35,19 @@ final class WooCommerce extends AbstractIntegration {
 
 	private const META_SYNCED = '_switchyard_synced';
 
-	/** Set once the purchase tags were applied, so an order only does it once. */
-	private const META_TAGGED = '_switchyard_tagged';
-
-	/** The tags this order is responsible for, which is what a refund may take back. */
-	private const META_ADDED = '_switchyard_added_tags';
-
-	/** The contact those tags went to. The customer's email can change before a refund. */
-	private const META_CONTACT = '_switchyard_tagged_contact';
-
-	/** The contact that was created for this order, when there was none before. */
-	private const META_CREATED = '_switchyard_created_contact';
-
-	/** Which tags each line of the order gave. The product settings can change before a refund. */
-	private const META_GIVEN = '_switchyard_given_tags';
-
 	private const REVERSED_STATUSES = array( 'cancelled', 'refunded', 'failed' );
 
 	private ContactResolver $resolver;
 	private GuestSync $guests;
+	private PurchaseTags $purchases;
 
-	public function __construct( UserSync $sync, TagEngine $tags, Queue $queue, Features $features, Logger $logger, ContactResolver $resolver, GuestSync $guests ) {
-		$this->resolver = $resolver;
-		$this->guests   = $guests;
+	public function __construct( UserSync $sync, TagEngine $tags, Queue $queue, Features $features, Logger $logger, ContactResolver $resolver, GuestSync $guests, PurchaseTags $purchases ) {
+		$this->resolver  = $resolver;
+		$this->guests    = $guests;
+		$this->purchases = $purchases;
 		parent::__construct( $sync, $tags, $queue, $features, $logger );
+
+		$purchases->add_store( $this );
 	}
 
 	public function get_slug(): string {
@@ -218,7 +206,7 @@ final class WooCommerce extends AbstractIntegration {
 		}
 
 		if ( ! $order->get_meta( self::META_SYNCED ) ) {
-			$order->update_meta_data( self::META_ADDED, $this->no_tags() );
+			$order->update_meta_data( PurchaseTags::META_RECORD, array() );
 		}
 
 		$order->update_meta_data( self::META_SYNCED, time() );
@@ -292,38 +280,36 @@ final class WooCommerce extends AbstractIntegration {
 			? $this->sync->push( $user_id, $this->billing_overrides( $order ) )
 			: $this->guests->push( $order->get_billing_email(), $this->guest_fields( $order ) );
 
-		if ( null !== $contact_id && $this->resolver->claim_created( $contact_id ) ) {
-			$order->update_meta_data( self::META_CREATED, $contact_id );
-			$order->save();
+		if ( null !== $contact_id ) {
+			$this->purchases->synced( $this, $order->get_id(), $contact_id );
 		}
 
 		return $contact_id;
 	}
 
-	/**
-	 * Brings the customer's purchase tags in line with where the order stands
-	 * now. It reads the order afresh, so running it twice or late is harmless.
-	 */
 	public function settle_order_tags( int $order_id ): void {
 		$this->guard(
 			function () use ( $order_id ): void {
-				$order = wc_get_order( $order_id );
-
-				if ( ! $order instanceof WC_Order ) {
-					return;
-				}
-
-				$paid = $this->has_been_paid( $order );
-
-				if ( $paid && ! $order->get_meta( self::META_TAGGED ) && ! $this->tagged_when_placed( $order ) ) {
-					$this->grant_purchase_tags( $order );
-				}
-
-				if ( ! empty( $this->options()['remove_tags_on_refund'] ) && ( $paid || $order->has_status( self::REVERSED_STATUSES ) ) ) {
-					$this->withdraw_purchase_tags( $order, $paid );
-				}
+				$this->purchases->settle(
+					$this,
+					$order_id,
+					fn (): ?string => $this->contact_for( $order_id ),
+					! empty( $this->options()['remove_tags_on_refund'] )
+				);
 			}
 		);
+	}
+
+	private function contact_for( int $order_id ): ?string {
+		$order = wc_get_order( $order_id );
+
+		if ( ! $order instanceof WC_Order ) {
+			return null;
+		}
+
+		$user_id = $order->get_user_id();
+
+		return ( $user_id > 0 ? $this->resolver->writable_contact( $user_id ) : null ) ?? $this->push_contact( $order );
 	}
 
 	private function has_been_paid( WC_Order $order ): bool {
@@ -335,309 +321,114 @@ final class WooCommerce extends AbstractIntegration {
 			&& ! $order->has_status( array_merge( self::REVERSED_STATUSES, array( 'pending', 'on-hold', 'checkout-draft' ) ) );
 	}
 
-	/**
-	 * Orders synced by earlier versions got their tags at checkout and kept no
-	 * record of them.
-	 */
-	private function tagged_when_placed( WC_Order $order ): bool {
-		return $order->get_meta( self::META_SYNCED ) && ! $order->meta_exists( self::META_ADDED );
-	}
+	public function purchase( int $order_id ): ?Purchase {
+		$order = wc_get_order( $order_id );
 
-	private function grant_purchase_tags( WC_Order $order ): void {
-		$user_id = $order->get_user_id();
-		$tags    = $this->tags_for_order( $order );
-		$added   = $this->no_tags();
-
-		if ( ! empty( $tags ) ) {
-			$contact_id = ( $user_id > 0 ? $this->resolver->writable_contact( $user_id ) : null ) ?? $this->push_contact( $order );
-
-			$added = null !== $contact_id
-				? $this->tags->apply_to_contact( $contact_id, $tags, $user_id, $this->known_tags( $order, $contact_id ) )
-				: null;
-
-			// Left unmarked, so the next status change tries again.
-			if ( null === $added ) {
-				return;
-			}
-
-			// A tag that is only there because of another paid order belongs to
-			// both, so whichever is refunded last removes it.
-			$tag_ids = $this->tag_ids( $tags );
-
-			foreach ( $this->other_paid_orders( $order, $contact_id ) as $holder => $others ) {
-				foreach ( $others as $other ) {
-					$added[ $holder ] = array_merge( $added[ $holder ], array_intersect( $tag_ids, $this->added_tags( $other )[ $holder ] ) );
-				}
-
-				$added[ $holder ] = array_values( array_unique( $added[ $holder ] ) );
-			}
-
-			$order->update_meta_data( self::META_CONTACT, $contact_id );
-		}
-
-		$order->update_meta_data( self::META_ADDED, $added );
-		$order->update_meta_data( self::META_GIVEN, $this->tags_by_line( $order, $tags ) );
-		$order->update_meta_data( self::META_TAGGED, time() );
-		$order->save();
-	}
-
-	/**
-	 * What the contact is known to hold besides a user's own tags. That is only
-	 * known for a contact this order created. A guest's status tags aren't
-	 * recorded anywhere else, so any the store has set up may be on it.
-	 *
-	 * @return list<string>|null
-	 */
-	private function known_tags( WC_Order $order, string $contact_id ): ?array {
-		if ( (string) $order->get_meta( self::META_CREATED ) !== $contact_id ) {
+		if ( ! $order instanceof WC_Order ) {
 			return null;
 		}
 
+		$record      = $order->get_meta( PurchaseTags::META_RECORD );
 		$status_tags = $this->options()['status_tags'] ?? array();
 
-		if ( $order->get_user_id() > 0 || ! is_array( $status_tags ) ) {
-			return array();
-		}
+		$purchase           = new Purchase( $this, $order_id );
+		$purchase->user_id  = $order->get_user_id();
+		$purchase->email    = $order->get_billing_email();
+		$purchase->paid     = $this->has_been_paid( $order );
+		$purchase->reversed = $order->has_status( self::REVERSED_STATUSES );
+		$purchase->record   = is_array( $record ) ? $record : array();
 
-		return $this->tag_ids( array_merge( array(), ...array_values( array_filter( $status_tags, 'is_array' ) ) ) );
-	}
-
-	/**
-	 * Takes back the tags this order added, except those another paid order
-	 * still accounts for. An order that is still paid only gives up the tags of
-	 * products that were refunded in full.
-	 */
-	private function withdraw_purchase_tags( WC_Order $order, bool $paid ): void {
-		$added    = $this->added_tags( $order );
-		$refunded = $paid ? $this->refunded_product_tags( $order ) : array();
-		$kept     = $this->no_tags();
-		$remove   = $added;
-
-		if ( $paid ) {
-			foreach ( $added as $holder => $tags ) {
-				$kept[ $holder ]   = array_values( array_diff( $tags, $refunded ) );
-				$remove[ $holder ] = array_values( array_intersect( $tags, $refunded ) );
-			}
-		}
-
-		if ( $kept === $added ) {
-			return;
-		}
-
-		$contact_id = $this->tagged_contact( $order );
-
-		if ( null === $contact_id ) {
-			return;
-		}
-
-		foreach ( $this->other_paid_orders( $order, $contact_id ) as $holder => $others ) {
-			foreach ( $others as $other ) {
-				$given             = $this->given_tags( $other );
-				$owed              = array_merge( $given['order'], $this->added_tags( $other )[ $holder ], ...array_values( $given['items'] ) );
-				$remove[ $holder ] = array_values( array_diff( $remove[ $holder ], array_diff( $owed, $this->refunded_product_tags( $other ) ) ) );
-			}
-		}
-
-		if ( $this->no_tags() !== $remove && ! $this->tags->remove_from_contact( $contact_id, $remove, $order->get_user_id() ) ) {
-			return;
-		}
-
-		$order->update_meta_data( self::META_ADDED, $kept );
-
-		if ( ! $paid ) {
-			$order->delete_meta_data( self::META_TAGGED );
-		}
-
-		$order->save();
-	}
-
-	/**
-	 * The contact that got this order's tags. Only orders with no record of it
-	 * are looked up by email.
-	 */
-	private function tagged_contact( WC_Order $order ): ?string {
-		$contact_id = (string) $order->get_meta( self::META_CONTACT );
-
-		if ( '' !== $contact_id ) {
-			return $contact_id;
-		}
-
-		return $order->get_user_id() > 0
-			? $this->resolver->writable_contact( $order->get_user_id() )
-			: $this->resolver->resolve_by_email( $order->get_billing_email() );
-	}
-
-	/**
-	 * Other paid orders that count towards the contact's tags, and towards the
-	 * user's. The two can differ: a user with an unconfirmed email isn't linked
-	 * to the contact that has it, so guest orders under that email don't count
-	 * as theirs.
-	 *
-	 * @return array{contact: array<mixed>, user: array<mixed>} Order objects.
-	 */
-	private function other_paid_orders( WC_Order $order, string $contact_id ): array {
-		$user_id = $order->get_user_id();
-
-		if ( $user_id > 0 ) {
-			$user     = get_userdata( $user_id );
-			$customer = $user instanceof WP_User && '' !== $user->user_email ? array( $user_id, $user->user_email ) : array( $user_id );
-		} else {
-			$customer = array( $order->get_billing_email() );
-		}
-
-		// An order that tagged another contact says nothing about this one.
-		$by_customer = array_filter(
-			$this->paid_orders( $order, array( 'customer' => $customer ) ),
-			static fn ( WC_Order $other ): bool => in_array( (string) $other->get_meta( self::META_CONTACT ), array( '', $contact_id ), true )
-		);
-
-		// The contact's orders can also be under an address the customer no longer uses.
-		// phpcs:disable WordPress.DB.SlowDBQuery
-		$by_contact = $this->paid_orders(
-			$order,
-			array(
-				'meta_key'   => self::META_CONTACT,
-				'meta_value' => $contact_id,
-			)
-		);
-		// phpcs:enable WordPress.DB.SlowDBQuery
-
-		$contact_orders = array_merge( $by_customer, $by_contact );
-
-		if ( $user_id <= 0 ) {
-			return array(
-				'contact' => $contact_orders,
-				'user'    => array(),
-			);
-		}
-
-		$linked = $this->resolver->cached_id( $user_id ) === $contact_id;
-
-		return array(
-			'contact' => $contact_orders,
-			'user'    => array_merge( $this->paid_orders( $order, array( 'customer' => array( $user_id ) ) ), $linked ? $contact_orders : array() ),
-		);
-	}
-
-	/**
-	 * @param array<string, mixed> $query
-	 * @return array<mixed> Order objects.
-	 */
-	private function paid_orders( WC_Order $order, array $query ): array {
-		$orders = wc_get_orders(
-			array_merge(
-				$query,
-				array(
-					'type'    => 'shop_order',
-					'status'  => wc_get_is_paid_statuses(),
-					'exclude' => array( $order->get_id() ),
-					'limit'   => -1,
-				)
-			)
-		);
-
-		return array_values( array_filter( $orders, static fn ( $other ): bool => $other instanceof WC_Order ) );
-	}
-
-	/**
-	 * @return array{contact: list<string>, user: list<string>}
-	 */
-	private function added_tags( WC_Order $order ): array {
-		if ( $this->tagged_when_placed( $order ) ) {
-			$tags    = null !== $order->get_date_paid() ? $this->tag_ids( $this->tags_for_order( $order ) ) : array();
-			$adapter = $this->tags->adapter();
-
-			return array(
-				'contact' => null !== $adapter && $adapter->can_read_membership() ? $tags : array(),
-				'user'    => $tags,
-			);
-		}
-
-		$added = $order->get_meta( self::META_ADDED );
-
-		return is_array( $added ) ? array_merge( $this->no_tags(), $added ) : $this->no_tags();
-	}
-
-	/**
-	 * @return array{contact: list<string>, user: list<string>}
-	 */
-	private function no_tags(): array {
-		return array(
-			'contact' => array(),
-			'user'    => array(),
-		);
-	}
-
-	/**
-	 * Tag IDs of products refunded in full, leaving out any tag that something
-	 * else on the order still gives.
-	 *
-	 * @return list<string>
-	 */
-	private function refunded_product_tags( WC_Order $order ): array {
-		$given    = $this->given_tags( $order );
-		$refunded = array();
-		$left     = $given['order'];
+		// Earlier versions gave the tags at checkout and kept no record of them.
+		$purchase->legacy = ! is_array( $record ) && $order->get_meta( self::META_SYNCED ) && null !== $order->get_date_paid();
 
 		foreach ( $order->get_items() as $item ) {
 			$quantity = abs( $order->get_qty_refunded_for_item( $item->get_id() ) );
-			$tags     = $given['items'][ $item->get_id() ] ?? array();
 
 			if ( $quantity > 0 && $quantity >= $item->get_quantity() ) {
-				$refunded = array_merge( $refunded, $tags );
-			} else {
-				$left = array_merge( $left, $tags );
+				$purchase->refunded_items[] = $item->get_id();
 			}
 		}
 
-		return array_values( array_diff( $refunded, $left ) );
-	}
-
-	/**
-	 * The tags this order gave, as recorded at the time. Orders with no record
-	 * go by the current settings.
-	 *
-	 * @return array{order: list<string>, items: array<int, list<string>>}
-	 */
-	private function given_tags( WC_Order $order ): array {
-		$given = $order->get_meta( self::META_GIVEN );
-
-		return is_array( $given ) ? $given : $this->tags_by_line( $order, $this->tags_for_order( $order ) );
-	}
-
-	/**
-	 * Splits an order's tags into those of each item and those of the order as a
-	 * whole. A tag can be in both.
-	 *
-	 * @param list<string> $tags
-	 * @return array{order: list<string>, items: array<int, list<string>>}
-	 */
-	private function tags_by_line( WC_Order $order, array $tags ): array {
-		$tag_ids = $this->tag_ids( $tags );
-		$items   = array();
-
-		foreach ( $order->get_items() as $item ) {
-			$items[ $item->get_id() ] = array_values( array_intersect( $tag_ids, $this->tag_ids( $this->tags_for_items( array( $item ) ) ) ) );
+		// A guest's status tags aren't recorded anywhere else.
+		if ( $purchase->user_id <= 0 && is_array( $status_tags ) ) {
+			$purchase->status_tags = array_map( 'strval', array_merge( array(), ...array_values( array_filter( $status_tags, 'is_array' ) ) ) );
 		}
 
-		$from_items = array_diff( array_merge( array(), ...array_values( $items ) ), $this->tag_ids( $this->option_tags( 'purchase_tags' ) ) );
+		return $purchase;
+	}
+
+	public function purchase_ids( int $user_id, string $email, string $contact_id ): array {
+		$customer = array_merge( $user_id > 0 ? array( $user_id ) : array(), is_email( $email ) ? array( $email ) : array() );
+		$queries  = array();
+
+		if ( ! empty( $customer ) ) {
+			$queries[] = array( 'customer' => $customer );
+		}
+
+		if ( '' !== $contact_id ) {
+			// phpcs:disable WordPress.DB.SlowDBQuery
+			$queries[] = array(
+				'meta_key'   => PurchaseTags::META_CONTACT,
+				'meta_value' => $contact_id,
+			);
+			// phpcs:enable WordPress.DB.SlowDBQuery
+		}
+
+		$ids = array();
+
+		foreach ( $queries as $query ) {
+			$found = wc_get_orders(
+				array_merge(
+					$query,
+					array(
+						'type'   => 'shop_order',
+						'limit'  => -1,
+						'return' => 'ids',
+					)
+				)
+			);
+
+			$ids = array_merge( $ids, array_map( 'intval', $found ) );
+		}
+
+		return array_values( array_unique( $ids ) );
+	}
+
+	public function purchase_tags( int $order_id ): array {
+		$order = wc_get_order( $order_id );
+		$items = array();
+
+		if ( ! $order instanceof WC_Order ) {
+			return array(
+				'all'         => array(),
+				'every_order' => array(),
+				'items'       => array(),
+			);
+		}
+
+		foreach ( $order->get_items() as $item ) {
+			$items[ $item->get_id() ] = $this->tags_for_items( array( $item ) );
+		}
 
 		return array(
-			'order' => array_values( array_diff( $tag_ids, $from_items ) ),
-			'items' => $items,
+			'all'         => $this->tags_for_order( $order ),
+			'every_order' => $this->option_tags( 'purchase_tags' ),
+			'items'       => $items,
 		);
 	}
 
-	/**
-	 * Settings can hold labels, while the CRM and the user cache use IDs.
-	 *
-	 * @param list<string> $tags
-	 * @return list<string>
-	 */
-	private function tag_ids( array $tags ): array {
-		$adapter = $this->tags->adapter();
+	public function save_purchase_meta( int $order_id, array $meta ): void {
+		$order = wc_get_order( $order_id );
 
-		return null !== $adapter ? $adapter->resolve( $tags ) : array();
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+
+		foreach ( $meta as $key => $value ) {
+			$order->update_meta_data( $key, $value );
+		}
+
+		$order->save();
 	}
 
 	/**

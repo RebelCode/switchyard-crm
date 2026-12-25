@@ -1,0 +1,258 @@
+<?php
+
+declare( strict_types=1 );
+
+namespace Switchyard\Tests\Unit;
+
+use Switchyard\Logger\Logger;
+use Switchyard\Tests\Support\Shop;
+use Switchyard\Tests\TestCase;
+
+/**
+ * Every tag belongs to the orders that give it, whichever store, status or
+ * account they came through, and goes when the last of them is refunded.
+ */
+final class PurchaseTagsTest extends TestCase {
+
+	private Shop $shop;
+
+	protected function setUp(): void {
+		parent::setUp();
+
+		$this->open_shop( false );
+	}
+
+	private function open_shop( bool $lists_only ): void {
+		$this->shop           = new Shop( $this->createMock( Logger::class ), $lists_only );
+		$this->shop->options  = array( 'remove_tags_on_refund' => true );
+		$this->shop->products = array(
+			1 => array( '10' ),
+			2 => array( '20' ),
+		);
+	}
+
+	private function buy( int $id, int $user_id, int $product_id, string $status = 'processing' ): void {
+		$this->shop->checkout( $id, $user_id, 'buyer@example.com', array( $product_id ) );
+		$this->shop->move( $id, $status, true );
+	}
+
+	/** @return array<string, array{0: bool}> */
+	public function crm_kinds(): array {
+		return array(
+			'tags'       => array( false ),
+			'lists only' => array( true ),
+		);
+	}
+
+	/** @return array<string, array{0: bool}> */
+	public function profile_sync(): array {
+		return array(
+			'new address synced'     => array( true ),
+			'new address not synced' => array( false ),
+		);
+	}
+
+	/**
+	 * @dataProvider profile_sync
+	 */
+	public function test_an_edd_refund_takes_the_tags_from_a_buyer_who_changed_email( bool $synced ): void {
+		$this->shop->user( 4, 'first@example.com' );
+		$this->shop->edd_buy( 70, 4, 'first@example.com', array( 2 ) );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'N1' ) );
+
+		$this->shop->users[4]->user_email = 'second@example.com';
+
+		if ( $synced ) {
+			$this->shop->world->users->push( 4 );
+		}
+
+		$this->shop->edd_refund( 70 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'N1' ) );
+
+		$this->shop->users[4]->user_email = 'first@example.com';
+		$this->shop->world->users->confirm_email( 4 );
+
+		$this->assertSame( 'N1', $this->shop->world->resolver->cached_id( 4 ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_an_edd_refund_untags_a_guest(): void {
+		$this->shop->edd_buy( 70, 0, 'guest@example.com', array( 1 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'N1' ) );
+
+		$this->shop->edd_refund( 70 );
+
+		$this->assertSame( array(), $this->shop->contact_tags( 'N1' ) );
+	}
+
+	public function test_a_partial_edd_refund_only_removes_the_refunded_downloads_tags(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1, 2 ) );
+
+		$this->shop->edd_refund( 70, 2 );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+
+		$this->shop->edd_refund( 70, 1 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_an_edd_refund_leaves_a_tag_another_payment_gives(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->edd_buy( 71, 0, 'buyer@example.com', array( 1 ) );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	public function test_an_edd_refund_leaves_a_tag_the_contact_already_had(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com', array( '10' ) );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1, 2 ) );
+		$this->shop->edd_refund( 70 );
+
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	public function test_an_edd_payment_tagged_by_an_earlier_version_still_loses_its_tags(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->payments[70]['meta'] = array();
+
+		$this->shop->edd_refund( 70 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	/**
+	 * @dataProvider store_statuses
+	 */
+	public function test_an_order_in_a_status_the_store_defined_counts_as_paid( string $first, string $second ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2, $first );
+		$this->buy( 51, 4, 2, $second );
+
+		$this->shop->refund( 50 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'C4' ) );
+
+		$this->shop->refund( 51 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	/** @return array<string, array{0: string, 1: string}> */
+	public function store_statuses(): array {
+		return array(
+			'first order'  => array( 'awaiting-shipment', 'processing' ),
+			'second order' => array( 'processing', 'awaiting-shipment' ),
+			'both orders'  => array( 'awaiting-shipment', 'awaiting-shipment' ),
+		);
+	}
+
+	public function test_an_order_moved_to_such_a_status_later_still_counts(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->buy( 51, 4, 2 );
+		$this->shop->move( 50, 'awaiting-shipment' );
+
+		$this->shop->refund( 51 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->refund( 50 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/**
+	 * @dataProvider crm_kinds
+	 */
+	public function test_an_order_that_fails_after_a_dispute_hands_its_tag_on( bool $lists_only ): void {
+		$this->open_shop( $lists_only );
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->shop->move( 50, 'on-hold' );
+		$this->buy( 51, 4, 2 );
+
+		$this->shop->move( 50, 'failed' );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->refund( 51 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/**
+	 * @dataProvider mixed_orders
+	 */
+	public function test_a_tag_from_guest_and_user_orders_goes_with_the_last_of_them( bool $lists_only, int $first, int $second ): void {
+		$this->open_shop( $lists_only );
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->buy( 51, 0, 2 );
+
+		$this->shop->refund( $first );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'C4' ) );
+
+		$this->shop->refund( $second );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: bool, 1: int, 2: int}> */
+	public function mixed_orders(): array {
+		return array(
+			'tags, user order first'   => array( false, 50, 51 ),
+			'tags, guest order first'  => array( false, 51, 50 ),
+			'lists, user order first'  => array( true, 50, 51 ),
+			'lists, guest order first' => array( true, 51, 50 ),
+		);
+	}
+
+	public function test_a_guest_refund_reaches_the_user_linked_to_the_contact_at_once(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->buy( 50, 0, 2 );
+		$this->shop->world->users->confirm_email( 4 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_tag_from_two_stores_goes_with_the_last_order(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+
+		$this->shop->refund( 50 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	public function test_a_refunded_order_does_not_hold_on_to_a_tag_the_crm_could_not_remove(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->buy( 51, 4, 2 );
+
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->crm->down = true;
+		$this->shop->refund( 50 );
+		$this->shop->crm->down = false;
+		$this->shop->refund( 51 );
+
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+	}
+}

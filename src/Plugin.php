@@ -19,6 +19,7 @@ use Switchyard\Admin\UserPanel;
 use Switchyard\Crm\Http\Client;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Integration\Ecommerce\EasyDigitalDownloads;
+use Switchyard\Integration\Ecommerce\PurchaseTags;
 use Switchyard\Integration\Ecommerce\WooCommerce;
 use Switchyard\Integration\Forms\ContactForm7;
 use Switchyard\Integration\Forms\FluentForms;
@@ -143,6 +144,11 @@ final class Plugin {
 				$c->get( Settings::class ),
 				$c->get( Logger::class )
 			)
+		);
+
+		$c->set(
+			PurchaseTags::class,
+			static fn ( Container $c ): PurchaseTags => new PurchaseTags( $c->get( ContactResolver::class ), $c->get( TagEngine::class ) )
 		);
 
 		$c->set(
@@ -362,7 +368,8 @@ final class Plugin {
 				$c->get( Features::class ),
 				$c->get( Logger::class ),
 				$c->get( ContactResolver::class ),
-				$c->get( GuestSync::class )
+				$c->get( GuestSync::class ),
+				$c->get( PurchaseTags::class )
 			)
 		);
 
@@ -373,7 +380,10 @@ final class Plugin {
 				$c->get( TagEngine::class ),
 				$c->get( Queue::class ),
 				$c->get( Features::class ),
-				$c->get( Logger::class )
+				$c->get( Logger::class ),
+				$c->get( ContactResolver::class ),
+				$c->get( GuestSync::class ),
+				$c->get( PurchaseTags::class )
 			)
 		);
 

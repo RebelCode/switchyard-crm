@@ -7,8 +7,13 @@ namespace Switchyard\Integration\Ecommerce;
 use Switchyard\Admin\PostMetaBox;
 use Switchyard\Crm\Order;
 use Switchyard\Crm\OrderLine;
+use Switchyard\Features;
 use Switchyard\Integration\AbstractIntegration;
+use Switchyard\Logger\Logger;
+use Switchyard\Sync\ContactResolver;
 use Switchyard\Sync\GuestSync;
+use Switchyard\Sync\Queue;
+use Switchyard\Sync\TagEngine;
 use Switchyard\Sync\UserSync;
 
 /**
@@ -17,8 +22,26 @@ use Switchyard\Sync\UserSync;
  * Covers both the 3.x order tables and the legacy payment post type, because
  * plenty of stores are still on the old data model.
  */
-final class EasyDigitalDownloads extends AbstractIntegration {
+final class EasyDigitalDownloads extends AbstractIntegration implements OrderStore {
 
+	public const HOOK_SYNC_PAYMENT = 'switchyard_sync_payment';
+
+	public const HOOK_SETTLE_TAGS = 'switchyard_settle_payment_tags';
+
+	private const PAID_STATUSES = array( 'publish', 'complete', 'completed', 'partially_refunded', 'edd_subscription' );
+
+	private ContactResolver $resolver;
+	private GuestSync $guests;
+	private PurchaseTags $purchases;
+
+	public function __construct( UserSync $sync, TagEngine $tags, Queue $queue, Features $features, Logger $logger, ContactResolver $resolver, GuestSync $guests, PurchaseTags $purchases ) {
+		$this->resolver  = $resolver;
+		$this->guests    = $guests;
+		$this->purchases = $purchases;
+		parent::__construct( $sync, $tags, $queue, $features, $logger );
+
+		$purchases->add_store( $this );
+	}
 
 	public function get_slug(): string {
 		return 'edd';
@@ -35,6 +58,8 @@ final class EasyDigitalDownloads extends AbstractIntegration {
 	public function register_hooks(): void {
 		add_action( 'edd_complete_purchase', array( $this, 'on_complete' ), 20 );
 		add_action( 'edd_post_refund_payment', array( $this, 'on_refund' ), 20 );
+		add_action( self::HOOK_SYNC_PAYMENT, array( $this, 'sync_payment' ) );
+		add_action( self::HOOK_SETTLE_TAGS, array( $this, 'settle_payment_tags' ) );
 		add_filter( 'switchyard_wp_fields', array( $this, 'add_fields' ) );
 	}
 
@@ -62,22 +87,17 @@ final class EasyDigitalDownloads extends AbstractIntegration {
 				}
 
 				$user_id = (int) edd_get_payment_user_id( $payment_id );
-				$tags    = $this->tags_for_payment( $payment_id );
 
 				if ( $user_id > 0 ) {
 					$this->store_customer_stats( $user_id, $email );
-
-					$this->queue->dispatch( UserSync::HOOK_PUSH, array( $user_id, array() ) );
-
-					if ( ! empty( $tags ) ) {
-						$this->tag_user( $user_id, $tags );
-					}
-				} else {
-					$this->queue->dispatch(
-						GuestSync::HOOK,
-						array( $email, $this->guest_fields( $payment_id, $email ), $tags )
-					);
 				}
+
+				// Tells this payment apart from those tagged by earlier versions.
+				if ( ! is_array( edd_get_payment_meta( $payment_id, PurchaseTags::META_RECORD, true ) ) ) {
+					$this->save_purchase_meta( $payment_id, array( PurchaseTags::META_RECORD => array() ) );
+				}
+
+				$this->queue->dispatch( self::HOOK_SYNC_PAYMENT, array( $payment_id ) );
 
 				/**
 				 * Fires once an EDD order has been synced to the CRM.
@@ -91,8 +111,10 @@ final class EasyDigitalDownloads extends AbstractIntegration {
 	}
 
 	/**
- * @param mixed $payment
- */
+	 * EDD 3 calls this for partial refunds as well.
+	 *
+	 * @param mixed $payment
+	 */
 	public function on_refund( $payment ): void {
 		$this->guard(
 			function () use ( $payment ): void {
@@ -108,48 +130,178 @@ final class EasyDigitalDownloads extends AbstractIntegration {
 					$this->tag_user( $user_id, $refund_tags );
 				}
 
-				if ( ! empty( $options['remove_tags_on_refund'] ) && $user_id > 0 ) {
-					$this->queue->dispatch(
-						'switchyard_remove_tags_async',
-						array( $user_id, $this->tags_for_payment( $payment_id ) )
-					);
-				}
+				$this->queue->dispatch( self::HOOK_SETTLE_TAGS, array( $payment_id ) );
+			}
+		);
+	}
+
+	public function sync_payment( int $payment_id ): void {
+		$this->guard(
+			function () use ( $payment_id ): void {
+				$contact_id = $this->push_contact( $payment_id );
+
+				$this->settle( $payment_id, static fn (): ?string => $contact_id );
+			}
+		);
+	}
+
+	public function settle_payment_tags( int $payment_id ): void {
+		$this->guard(
+			function () use ( $payment_id ): void {
+				$this->settle( $payment_id, fn (): ?string => $this->push_contact( $payment_id ) );
 			}
 		);
 	}
 
 	/**
-	 * @return list<string>
+	 * @param callable(): ?string $find_contact
 	 */
-	private function tags_for_payment( int $payment_id ): array {
-		$tags = array();
+	private function settle( int $payment_id, callable $find_contact ): void {
+		$this->purchases->settle( $this, $payment_id, $find_contact, ! empty( $this->options()['remove_tags_on_refund'] ) );
+	}
 
-		$cart = edd_get_payment_meta_cart_details( $payment_id );
+	private function push_contact( int $payment_id ): ?string {
+		$user_id = (int) edd_get_payment_user_id( $payment_id );
+		$email   = (string) edd_get_payment_user_email( $payment_id );
 
-		if ( is_array( $cart ) ) {
-			foreach ( $cart as $item ) {
-				$download_id = isset( $item['id'] ) ? (int) $item['id'] : 0;
+		if ( $user_id > 0 ) {
+			// A push with nothing to send names no contact, though there may be one.
+			$contact_id = $this->sync->push( $user_id ) ?? $this->resolver->writable_contact( $user_id );
+		} else {
+			$contact_id = $this->guests->push( $email, $this->guest_fields( $payment_id, $email ) );
+		}
 
-				if ( $download_id <= 0 ) {
-					continue;
-				}
+		if ( null !== $contact_id ) {
+			$this->purchases->synced( $this, $payment_id, $contact_id );
+		}
 
-				$download_tags = get_post_meta( $download_id, PostMetaBox::META_PURCHASE_TAGS, true );
+		return $contact_id;
+	}
 
-				if ( is_array( $download_tags ) ) {
-					$tags = array_merge( $tags, array_map( 'strval', $download_tags ) );
-				}
+	public function purchase( int $order_id ): ?Purchase {
+		$status = (string) edd_get_payment_status( $order_id );
+
+		if ( '' === $status || 'trash' === $status ) {
+			return null;
+		}
+
+		$record = edd_get_payment_meta( $order_id, PurchaseTags::META_RECORD, true );
+
+		$purchase           = new Purchase( $this, $order_id );
+		$purchase->user_id  = max( 0, (int) edd_get_payment_user_id( $order_id ) );
+		$purchase->email    = (string) edd_get_payment_user_email( $order_id );
+		$purchase->paid     = in_array( $status, self::PAID_STATUSES, true );
+		$purchase->reversed = 'refunded' === $status;
+		$purchase->legacy   = ! is_array( $record ) && ( $purchase->paid || $purchase->reversed );
+		$purchase->record   = is_array( $record ) ? $record : array();
+
+		// Only EDD 3 can refund part of a payment.
+		if ( function_exists( 'edd_get_order_items' ) ) {
+			$items = edd_get_order_items(
+				array(
+					'order_id' => $order_id,
+					'status'   => 'refunded',
+					'number'   => 9999,
+				)
+			);
+
+			foreach ( $items as $item ) {
+				$purchase->refunded_items[] = (int) $item->id;
 			}
 		}
 
-		/** @var list<string> $result */
-		$result = apply_filters(
+		return $purchase;
+	}
+
+	public function purchase_ids( int $user_id, string $email, string $contact_id ): array {
+		// EDD 3's order columns, and the legacy payment meta that holds the same.
+		$matches = array(
+			array( 'user_id', '_edd_payment_user_id', $user_id > 0 ? $user_id : '' ),
+			array( 'email', '_edd_payment_user_email', $email ),
+			array( '', PurchaseTags::META_CONTACT, $contact_id ),
+		);
+		$ids     = array();
+
+		foreach ( $matches as list( $column, $meta_key, $value ) ) {
+			if ( '' === $value ) {
+				continue;
+			}
+
+			$by_meta = array(
+				// phpcs:ignore WordPress.DB.SlowDBQuery
+				'meta_query' => array(
+					array(
+						'key'   => $meta_key,
+						'value' => $value,
+					),
+				),
+			);
+
+			if ( function_exists( 'edd_get_orders' ) ) {
+				$orders = edd_get_orders(
+					array_merge(
+						'' !== $column ? array( $column => $value ) : $by_meta,
+						array(
+							'type'   => 'sale',
+							'number' => 9999,
+						)
+					)
+				);
+
+				foreach ( $orders as $order ) {
+					$ids[] = (int) $order->id;
+				}
+			} else {
+				$found = get_posts(
+					array_merge(
+						$by_meta,
+						array(
+							'post_type'   => 'edd_payment',
+							'post_status' => 'any',
+							'numberposts' => -1,
+							'fields'      => 'ids',
+						)
+					)
+				);
+
+				$ids = array_merge( $ids, array_map( 'intval', $found ) );
+			}
+		}
+
+		return array_values( array_unique( $ids ) );
+	}
+
+	public function purchase_tags( int $order_id ): array {
+		$cart  = edd_get_payment_meta_cart_details( $order_id );
+		$items = array();
+
+		foreach ( is_array( $cart ) ? $cart : array() as $key => $item ) {
+			$download_id   = isset( $item['id'] ) ? (int) $item['id'] : 0;
+			$download_tags = $download_id > 0 ? get_post_meta( $download_id, PostMetaBox::META_PURCHASE_TAGS, true ) : array();
+
+			$items[ (int) ( $item['order_item_id'] ?? $key ) ] = is_array( $download_tags ) ? array_values( array_map( 'strval', $download_tags ) ) : array();
+		}
+
+		$every_order = $this->option_tags( 'purchase_tags' );
+
+		/** @var list<string> $all */
+		$all = apply_filters(
 			'switchyard_edd_payment_tags',
-			array_values( array_unique( array_merge( $tags, $this->option_tags( 'purchase_tags' ) ) ) ),
-			$payment_id
+			array_values( array_unique( array_merge( array(), ...array_values( $items ), ...array( $every_order ) ) ) ),
+			$order_id
 		);
 
-		return $result;
+		return array(
+			'all'         => $all,
+			'every_order' => $every_order,
+			'items'       => $items,
+		);
+	}
+
+	public function save_purchase_meta( int $order_id, array $meta ): void {
+		foreach ( $meta as $key => $value ) {
+			edd_update_payment_meta( $order_id, $key, $value );
+		}
 	}
 
 	/**

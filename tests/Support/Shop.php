@@ -7,6 +7,7 @@ namespace Switchyard\Tests\Support;
 use Brain\Monkey\Functions;
 use DateTime;
 use Switchyard\Admin\PostMetaBox;
+use Switchyard\Integration\Ecommerce\EasyDigitalDownloads;
 use Switchyard\Integration\Ecommerce\WooCommerce;
 use Switchyard\Sync\ContactResolver;
 use Switchyard\Sync\GuestSync;
@@ -24,6 +25,7 @@ final class Shop {
 	public FakeCrm $crm;
 	public World $world;
 	public WooCommerce $store;
+	public EasyDigitalDownloads $edd;
 
 	/** @var array<int, WP_User> */
 	public array $users = array();
@@ -34,8 +36,11 @@ final class Shop {
 	/** @var array<int, list<string>> Product ID => purchase tags. */
 	public array $products = array();
 
-	/** @var array<string, mixed> WooCommerce integration settings. */
+	/** @var array<string, mixed> Settings of both store integrations. */
 	public array $options = array();
+
+	/** @var array<int, array{status: string, user_id: int, email: string, items: array<int, array{id: int, status: string}>, meta: array<string, mixed>}> EDD payments. */
+	public array $payments = array();
 
 	/** @var array<string, mixed> */
 	public array $settings = array( 'async_sync' => false );
@@ -57,17 +62,22 @@ final class Shop {
 		WC_Order::$stored = array();
 
 		$this->stub_functions();
+		$this->stub_edd();
 
 		$this->world = new World( $lists_only ? new FakeListCrm( $this->crm ) : $this->crm, $logger );
-		$this->store = new WooCommerce(
+		$services    = array(
 			$this->world->users,
 			$this->world->tags,
 			$this->world->queue,
 			$this->world->features,
 			$logger,
 			$this->world->resolver,
-			$this->world->guests
+			$this->world->guests,
+			$this->world->purchases,
 		);
+
+		$this->store = new WooCommerce( ...$services );
+		$this->edd   = new EasyDigitalDownloads( ...$services );
 	}
 
 	private function stub_functions(): void {
@@ -76,6 +86,7 @@ final class Shop {
 				$options = array(
 					'switchyard_settings'                => $this->settings,
 					'switchyard_integration_woocommerce' => $this->options,
+					'switchyard_integration_edd'         => $this->options,
 				);
 
 				return $options[ $name ] ?? $fallback;
@@ -104,7 +115,11 @@ final class Shop {
 				return false;
 			}
 		);
-		Functions\when( 'get_users' )->justReturn( array() );
+		Functions\when( 'get_users' )->alias(
+			fn ( array $query ): array => array_keys(
+				array_filter( $this->user_meta, static fn ( array $meta ): bool => ( $meta[ $query['meta_key'] ] ?? null ) === $query['meta_value'] )
+			)
+		);
 		Functions\when( 'get_user_meta' )->alias( fn ( int $id, string $key ) => $this->user_meta[ $id ][ $key ] ?? '' );
 		Functions\when( 'update_user_meta' )->alias(
 			function ( int $id, string $key, $value ): bool {
@@ -129,13 +144,69 @@ final class Shop {
 			static fn ( int $id ) => isset( WC_Order::$stored[ $id ] ) ? clone WC_Order::$stored[ $id ] : false
 		);
 		Functions\when( 'wc_get_orders' )->alias(
-			static fn ( array $query ): array => array_values(
+			static fn ( array $query ): array => array_map(
+				static fn ( WC_Order $order ) => 'ids' === ( $query['return'] ?? '' ) ? $order->id : $order,
 				array_filter(
-					WC_Order::$stored,
-					static fn ( WC_Order $order ): bool => $order->has_status( $query['status'] )
-						&& ! in_array( $order->id, $query['exclude'], true )
+					array_values( WC_Order::$stored ),
+					static fn ( WC_Order $order ): bool => ( ! isset( $query['status'] ) || $order->has_status( $query['status'] ) )
+						&& ! in_array( $order->id, $query['exclude'] ?? array(), true )
 						&& ( ! isset( $query['customer'] ) || in_array( $order->email, $query['customer'], true ) || in_array( $order->user_id, $query['customer'], true ) )
 						&& ( ! isset( $query['meta_key'] ) || $order->get_meta( $query['meta_key'] ) === $query['meta_value'] )
+				)
+			)
+		);
+	}
+
+	private function stub_edd(): void {
+		$field = fn ( string $key ): callable => fn ( int $id ) => $this->payments[ $id ][ $key ] ?? '';
+
+		Functions\when( 'edd_get_payment_status' )->alias( $field( 'status' ) );
+		Functions\when( 'edd_get_payment_user_id' )->alias( $field( 'user_id' ) );
+		Functions\when( 'edd_get_payment_user_email' )->alias( $field( 'email' ) );
+		Functions\when( 'edd_get_payment_meta_user_info' )->justReturn( array() );
+		Functions\when( 'edd_get_payment_completed_date' )->justReturn( '' );
+		Functions\when( 'edd_get_payment_amount' )->justReturn( 10 );
+		Functions\when( 'edd_get_payment_currency_code' )->justReturn( 'EUR' );
+		Functions\when( 'edd_get_payment_tax' )->justReturn( 0 );
+		Functions\when( 'edd_get_customer_by' )->justReturn( false );
+		Functions\when( 'edd_get_payment_meta' )->alias( fn ( int $id, string $key ) => $this->payments[ $id ]['meta'][ $key ] ?? '' );
+		Functions\when( 'edd_update_payment_meta' )->alias(
+			function ( int $id, string $key, $value ): bool {
+				$this->payments[ $id ]['meta'][ $key ] = $value;
+
+				return true;
+			}
+		);
+		Functions\when( 'edd_get_payment_meta_cart_details' )->alias(
+			fn ( int $id ): array => array_map(
+				static fn ( int $item_id, array $item ): array => array(
+					'id'            => $item['id'],
+					'order_item_id' => $item_id,
+				),
+				array_keys( $this->payments[ $id ]['items'] ),
+				array_values( $this->payments[ $id ]['items'] )
+			)
+		);
+		Functions\when( 'edd_get_order_items' )->alias(
+			fn ( array $query ): array => array_map(
+				static fn ( int $id ) => (object) array( 'id' => (string) $id ),
+				array_keys( array_filter( $this->payments[ $query['order_id'] ]['items'], static fn ( array $item ): bool => $item['status'] === $query['status'] ) )
+			)
+		);
+		Functions\when( 'edd_get_orders' )->alias(
+			fn ( array $query ): array => array_map(
+				static fn ( int $id ) => (object) array( 'id' => (string) $id ),
+				array_keys(
+					array_filter(
+						$this->payments,
+						static function ( array $payment ) use ( $query ): bool {
+							$meta = $query['meta_query'][0] ?? null;
+
+							return ( ! isset( $query['user_id'] ) || $payment['user_id'] === $query['user_id'] )
+								&& ( ! isset( $query['email'] ) || $payment['email'] === $query['email'] )
+								&& ( null === $meta || ( $payment['meta'][ $meta['key'] ] ?? '' ) === $meta['value'] );
+						}
+					)
 				)
 			)
 		);
@@ -148,6 +219,8 @@ final class Shop {
 			GuestSync::HOOK                   => array( $this->world->guests, 'push' ),
 			'switchyard_settle_order_tags'    => array( $this->store, 'settle_order_tags' ),
 			'switchyard_sync_order_contact'   => array( $this->store, 'sync_order_contact' ),
+			'switchyard_sync_payment'         => array( $this->edd, 'sync_payment' ),
+			'switchyard_settle_payment_tags'  => array( $this->edd, 'settle_payment_tags' ),
 			'switchyard_apply_tags_async'     => array( $this->world->users, 'apply_tags_creating_contact' ),
 			'switchyard_remove_tags_async'    => array( $this->world->tags, 'remove_tags' ),
 			'switchyard_refresh_user_tags'    => array( $this->world->tags, 'load_tags' ),
@@ -236,6 +309,43 @@ final class Shop {
 		WC_Order::$stored[ $id ]->refunded[ $id * 100 + $product_id ] = -1;
 
 		$this->store->on_refund( $id, $id + 1000 );
+	}
+
+	/** @param list<int> $download_ids */
+	public function edd_buy( int $id, int $user_id, string $email, array $download_ids ): void {
+		$items = array();
+
+		foreach ( $download_ids as $download_id ) {
+			$items[ $id * 100 + $download_id ] = array(
+				'id'     => $download_id,
+				'status' => 'complete',
+			);
+		}
+
+		$this->payments[ $id ] = array(
+			'status'  => 'complete',
+			'user_id' => $user_id,
+			'email'   => $email,
+			'items'   => $items,
+			'meta'    => array(),
+		);
+
+		$this->edd->on_complete( $id );
+	}
+
+	/** Refunds one download, or the whole payment. Like EDD 3, it calls the same hook for both. */
+	public function edd_refund( int $id, ?int $download_id = null ): void {
+		foreach ( $this->payments[ $id ]['items'] as $item_id => $item ) {
+			if ( null === $download_id || $item['id'] === $download_id ) {
+				$this->payments[ $id ]['items'][ $item_id ]['status'] = 'refunded';
+			}
+		}
+
+		$left = array_filter( $this->payments[ $id ]['items'], static fn ( array $item ): bool => 'refunded' !== $item['status'] );
+
+		$this->payments[ $id ]['status'] = empty( $left ) ? 'refunded' : 'partially_refunded';
+
+		$this->edd->on_refund( (object) array( 'ID' => $id ) );
 	}
 
 	/** @return list<string> */

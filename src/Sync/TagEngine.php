@@ -336,48 +336,76 @@ final class TagEngine {
 	}
 
 	/**
-	 * Reverses apply_to_contact().
+	 * Reverses what apply_to_contact() did to the contact.
 	 *
-	 * @param array{contact: list<string>, user: list<string>} $tags Tag IDs.
+	 * @param list<string> $tags Tag IDs.
 	 */
-	public function remove_from_contact( string $contact_id, array $tags, int $user_id = 0 ): bool {
+	public function remove_from_contact( string $contact_id, array $tags ): bool {
 		$adapter = $this->adapter();
 
-		if ( null === $adapter || $this->is_staging( $tags['contact'], $user_id ) ) {
+		if ( null === $adapter || $this->is_staging( $tags, 0 ) ) {
 			return false;
 		}
 
 		try {
-			$adapter->remove( $contact_id, $tags['contact'] );
+			$adapter->remove( $contact_id, $tags );
 		} catch ( CrmException $e ) {
 			$this->logger->error(
 				'Could not remove tags.',
 				array(
-					'error'   => $e->getMessage(),
-					'tags'    => $tags['contact'],
-					'user_id' => $user_id,
+					'error'      => $e->getMessage(),
+					'tags'       => $tags,
+					'contact_id' => $contact_id,
 				)
 			);
 
 			return false;
 		}
 
-		if ( $user_id > 0 ) {
-			$linked_id = $this->resolver->cached_id( $user_id );
+		// The cache mirrors a linked user's contact when the CRM can be read.
+		// Otherwise it is the only record of what the user was given.
+		$user_id = $adapter->can_read_membership() ? $this->resolver->user_for_contact( $contact_id ) : null;
 
-			// The cache mirrors the user's own contact when the CRM can be read.
-			// Otherwise it is the only record of what the user was given.
-			$mirrors = $linked_id === $contact_id && $adapter->can_read_membership();
-
-			$left = array_diff( $this->get_tags( $user_id ), $mirrors ? $tags['contact'] : $tags['user'] );
-
-			$this->set_cache( $user_id, array_merge( $left, array_diff( $this->kept_tags( $user_id ), $tags['user'] ) ) );
-
-			// The contact they are linked to now may hold some of these tags itself.
-			if ( null !== $linked_id && $linked_id !== $contact_id ) {
-				$this->load_tags( $user_id );
-			}
+		if ( null !== $user_id ) {
+			$this->drop_from_cache( $user_id, $tags );
 		}
+
+		return true;
+	}
+
+	/**
+	 * Reverses what apply_to_contact() did to the user.
+	 *
+	 * @param list<string> $tags Tag IDs.
+	 */
+	public function remove_from_user( int $user_id, array $tags ): bool {
+		$adapter = $this->adapter();
+
+		if ( null === $adapter || $this->is_staging( $tags, $user_id ) ) {
+			return false;
+		}
+
+		// The contact they are linked to now may hold some of these tags itself.
+		if ( $this->drop_from_cache( $user_id, $tags ) && null !== $this->resolver->cached_id( $user_id ) ) {
+			$this->load_tags( $user_id );
+		}
+
+		return true;
+	}
+
+	/**
+	 * @param list<string> $tags Tag IDs.
+	 * @return bool Whether the user had any of them.
+	 */
+	private function drop_from_cache( int $user_id, array $tags ): bool {
+		$cached = $this->get_tags( $user_id );
+		$left   = array_values( array_diff( $cached, $tags ) );
+
+		if ( $left === $cached ) {
+			return false;
+		}
+
+		$this->set_cache( $user_id, $left );
 
 		return true;
 	}
