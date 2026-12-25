@@ -627,6 +627,157 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 	}
 
+	/**
+	 * The buyer is a guest, a user linked to their contact from before addresses
+	 * were confirmed, or a user whose contact was found by their address.
+	 *
+	 * @return array<string, array{0: string, 1: bool, 2: bool, 3: string, 4: list<string>, 5: list<string>, 6: list<string>}>
+	 */
+	public function refunds(): array {
+		$table = array();
+
+		foreach ( array( 'guest', 'linked', 'found' ) as $buyer ) {
+			foreach ( 'guest' === $buyer ? array( false ) : array( true, false ) as $confirmed ) {
+				$name = $buyer . ( $confirmed ? ', confirmed' : '' );
+
+				// A linked user has what their contact has, so they lose it along with that.
+				$user = 'found' === $buyer ? array( '20' ) : array();
+
+				foreach ( array( 'found', 'empty', 'failed' ) as $lookup ) {
+					$table[ "$name, contact there, lookup $lookup" ] = array( $buyer, $confirmed, false, $lookup, array(), array( '99' ), array( '99' ) );
+				}
+
+				// Nobody has shown that the address this contact goes by is theirs.
+				if ( 'linked' === $buyer && ! $confirmed ) {
+					foreach ( array( 'found', 'empty', 'failed' ) as $lookup ) {
+						$table[ "$name, contact gone, lookup $lookup" ] = array( $buyer, $confirmed, true, $lookup, array(), array( '20', '99' ), array( '20', '99' ) );
+					}
+
+					continue;
+				}
+
+				$table[ "$name, contact gone, lookup found" ]  = array( $buyer, $confirmed, true, 'found', array(), array( '99' ), array( '99' ) );
+				$table[ "$name, contact gone, lookup empty" ]  = array( $buyer, $confirmed, true, 'empty', array(), array( '20', '99' ), array( '20', '99' ) );
+				$table[ "$name, contact gone, lookup failed" ] = array( $buyer, $confirmed, true, 'failed', $user, array( '20', '99' ), array( '99' ) );
+			}
+		}
+
+		return $table;
+	}
+
+	/**
+	 * @dataProvider refunds
+	 *
+	 * @param list<string> $user    What the user has after the refund.
+	 * @param list<string> $contact What the contact has, or the one it was merged into.
+	 * @param list<string> $later   What that contact has once the CRM answers again and the order is looked at again.
+	 */
+	public function test_who_loses_a_refunded_tag( string $buyer, bool $confirmed, bool $gone, string $lookup, array $user, array $contact, array $later ): void {
+		$user_id    = 'guest' === $buyer ? 0 : 4;
+		$contact_id = 'linked' === $buyer ? 'C4' : 'N1';
+
+		if ( 'linked' === $buyer ) {
+			$this->shop->linked_user( 4, 'buyer@example.com' );
+		} elseif ( 'found' === $buyer ) {
+			$this->shop->user( 4, 'buyer@example.com' );
+		}
+
+		$this->shop->edd_buy( 70, $user_id, 'buyer@example.com', array( 2 ) );
+		$this->shop->crm->tags[ $contact_id ][] = '99';
+
+		// Someone else, who was given the tag by hand.
+		$this->shop->crm->contacts['other@example.com'] = 'C8';
+		$this->shop->crm->tags['C8']                    = array( '20' );
+
+		if ( $confirmed ) {
+			$this->shop->world->resolver->confirm_email( 4 );
+		}
+
+		if ( $gone ) {
+			$this->shop->crm->merge_contact( $contact_id, 'C9' );
+			$contact_id = 'C9';
+		}
+
+		if ( 'empty' === $lookup ) {
+			unset( $this->shop->crm->contacts['buyer@example.com'] );
+		}
+
+		$this->shop->crm->lookups_down = 'failed' === $lookup;
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( $user, $this->shop->user_tags( 4 ) );
+		$this->assertSame( $contact, $this->shop->contact_tags( $contact_id ) );
+
+		$this->shop->crm->lookups_down = false;
+		$this->shop->edd->settle_payment_tags( 70 );
+		$this->assertSame( array(), array_diff( $this->shop->user_tags( 4 ), array( '99' ) ) );
+		$this->assertSame( $later, $this->shop->contact_tags( $contact_id ) );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'C8' ) );
+
+		if ( $gone ) {
+			$this->assertNotSame( 'C4', $this->shop->world->resolver->cached_id( 4 ) );
+			$this->assertNotSame( 'N1', $this->shop->world->resolver->writable_contact( 4 ) );
+		}
+	}
+
+	public function test_a_refund_is_not_settled_while_the_crm_finds_a_contact_it_no_longer_has(): void {
+		$this->shop->edd_buy( 70, 0, 'guest@example.com', array( 1 ) );
+		$this->shop->crm->tags['C9'] = array( '99' );
+		$this->shop->crm->merge_contact( 'N1', 'C8' );
+		$this->shop->crm->merge_contact( 'C8', 'C9' );
+
+		// An index that is behind.
+		$this->shop->crm->contacts['guest@example.com'] = 'C8';
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array( '10', '99' ), $this->shop->contact_tags( 'C9' ) );
+
+		$this->shop->crm->contacts['guest@example.com'] = 'C9';
+		$this->shop->edd->settle_payment_tags( 70 );
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C9' ) );
+	}
+
+	/** @return array<string, array{0: bool}> */
+	public function links(): array {
+		return array(
+			'linked'     => array( true ),
+			'not linked' => array( false ),
+		);
+	}
+
+	/**
+	 * @dataProvider links
+	 */
+	public function test_a_refund_after_a_merge_cannot_reach_someone_else_by_their_address( bool $linked ): void {
+		if ( $linked ) {
+			$this->shop->linked_user( 4, 'own@example.com' );
+		} else {
+			$this->shop->user( 4, 'own@example.com' );
+		}
+
+		$this->shop->edd_buy( 70, 4, 'victim@example.com', array( 2 ) );
+		$this->shop->crm->gone[ $linked ? 'C4' : 'N1' ]  = true;
+		$this->shop->crm->contacts['victim@example.com'] = 'C9';
+		$this->shop->crm->tags['C9']                     = array( '20' );
+		$this->shop->users[4]->user_email                = 'victim@example.com';
+
+		$this->shop->edd_refund( 70 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'C9' ) );
+	}
+
+	public function test_a_refund_after_a_merge_finds_the_contact_by_the_address_it_was_tagged_under(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->world->resolver->confirm_email( 4 );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+		$this->shop->users[4]->user_email = 'new@example.com';
+		$this->shop->crm->merge_contact( 'C4', 'C9' );
+
+		$this->shop->edd_refund( 70 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C9' ) );
+	}
+
 	public function test_a_404_for_a_tag_is_not_taken_for_a_missing_contact(): void {
 		$logger = $this->createMock( Logger::class );
 		$logger->expects( $this->once() )->method( 'error' )->with( 'Could not remove tags.' );
@@ -650,6 +801,8 @@ final class PurchaseTagsTest extends TestCase {
 		$this->shop->crm->tags['C9']                    = array( '20' );
 		$this->shop->crm->gone['N1']                    = true;
 		$this->shop->users[4]->user_email               = 'other@example.com';
+
+		unset( $this->shop->crm->contacts['buyer@example.com'] );
 
 		$this->shop->refund( 50 );
 

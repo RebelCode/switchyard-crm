@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Switchyard\Integration\Ecommerce;
 
+use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Sync\ContactResolver;
 use Switchyard\Sync\TagEngine;
 use WP_User;
@@ -16,7 +17,7 @@ use WP_User;
  * take back. When an order is refunded, the tags it answers for go to the other
  * paid orders that give them, and only the rest are removed.
  *
- * @phpstan-type Record array{tagged: bool, created: string, contact: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
+ * @phpstan-type Record array{tagged: bool, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
  */
 final class PurchaseTags {
 
@@ -202,6 +203,7 @@ final class PurchaseTags {
 
 			$record            = $this->record( $purchase->store->purchase( $purchase->id ) ?? $purchase );
 			$record['contact'] = $contact_id;
+			$record['address'] = $this->address_hash( $purchase, $contact_id );
 			$lines             = $this->by_line( $tags );
 			$given             = $this->tag_ids( $tags['all'] );
 
@@ -303,14 +305,20 @@ final class PurchaseTags {
 
 				$orphan  = $this->hand_over( $purchase, $kind, $holder, $lost );
 				$removed = $this->remove( $purchase, $kind, $holder, $orphan );
-				$current = null === $removed ? $this->current_contact( $purchase, $holder ) : null;
 
 				// The contact was merged or deleted, so the tags can be on another one now.
-				if ( null !== $current ) {
-					$removed = $this->remove( $purchase, $kind, $current, $this->hand_over( $purchase, $kind, $current, $orphan ) );
+				if ( null === $removed ) {
+					try {
+						$current = $this->current_contact( $purchase, $holder, $record['address'] );
+					} catch ( CrmException $exception ) {
+						return;
+					}
+
+					$removed = null === $current || $this->remove( $purchase, $kind, $current, $this->hand_over( $purchase, $kind, $current, $orphan ) );
 				}
 
-				if ( false === $removed ) {
+				// Left as it is, so the next status change tries again.
+				if ( ! $removed ) {
 					return;
 				}
 
@@ -353,22 +361,52 @@ final class PurchaseTags {
 	}
 
 	/**
-	 * The contact the customer has now that the one the order tagged is gone. An
-	 * account's address only counts when it is confirmed or is the order's own.
+	 * The contact the customer has now that the one the order tagged is gone.
+	 *
+	 * An account can carry someone else's address, and so can an order. It is only
+	 * looked up when the user has confirmed it, or when the order's own contact
+	 * was found by it.
+	 *
+	 * @param string $hash What address_hash() returned when the order was tagged.
+	 * @throws CrmException When the CRM can't answer.
 	 */
-	private function current_contact( Purchase $purchase, string $gone ): ?string {
+	private function current_contact( Purchase $purchase, string $gone, string $hash ): ?string {
 		$user_id = $purchase->user_id;
-		$current = $user_id > 0 ? $this->resolver->resolve( $user_id ) : null;
+		$linked  = $user_id > 0 ? $this->resolver->cached_id( $user_id ) : null;
 
-		if ( $current === $gone ) {
-			$current = $this->resolver->resolve( $user_id, true );
+		if ( null !== $linked && $linked !== $gone ) {
+			return $linked;
 		}
 
-		if ( null === $current && '' !== $purchase->email && ( $user_id <= 0 || $this->email_of( $user_id ) === $purchase->email ) ) {
-			$current = $this->resolver->resolve_by_email( $purchase->email );
+		$own       = $user_id > 0 ? $this->email_of( $user_id ) : '';
+		$confirmed = $user_id > 0 && $this->resolver->email_confirmed( $user_id );
+		$current   = null;
+
+		foreach ( array_unique( array_filter( array( $purchase->email, $own ) ) ) as $email ) {
+			if ( null === $current && ( ContactResolver::email_hash( $email ) === $hash || ( $confirmed && $email === $own ) ) ) {
+				$current = $this->resolver->lookup( $email );
+			}
 		}
 
-		return $current === $gone ? null : $current;
+		if ( $linked === $gone || ( $user_id > 0 && $this->resolver->provisional_id( $user_id ) === $gone ) ) {
+			$this->resolver->forget( $user_id );
+		}
+
+		return $current;
+	}
+
+	/**
+	 * A hash of the address a contact was found by, empty when it was found some
+	 * other way, like an old link of a user who hasn't confirmed their address.
+	 */
+	private function address_hash( Purchase $purchase, string $contact_id ): string {
+		$user_id = $purchase->user_id;
+
+		if ( $user_id > 0 && $this->resolver->cached_id( $user_id ) === $contact_id && ! $this->resolver->email_confirmed( $user_id ) ) {
+			return '';
+		}
+
+		return ContactResolver::email_hash( $user_id > 0 ? $this->email_of( $user_id ) : $purchase->email );
 	}
 
 	/**
@@ -518,6 +556,7 @@ final class PurchaseTags {
 
 		$record['tagged']   = true;
 		$record['contact']  = $contact_id;
+		$record['address']  = $this->address_hash( $purchase, $contact_id );
 		$record['contacts'] = array( $contact_id => null !== $adapter && $adapter->can_read_membership() ? $tags : array() );
 		$record['users']    = $purchase->user_id > 0 ? array( $purchase->user_id => $tags ) : array();
 
@@ -534,6 +573,7 @@ final class PurchaseTags {
 				'tagged'   => false,
 				'created'  => '',
 				'contact'  => '',
+				'address'  => '',
 				'order'    => array(),
 				'items'    => array(),
 				'contacts' => array(),

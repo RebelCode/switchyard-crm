@@ -64,6 +64,7 @@ final class ContactResolver {
 	}
 
 	public function forget( int $user_id ): void {
+		delete_user_meta( $user_id, self::meta_key( self::META_PROVISIONAL ) );
 		delete_user_meta( $user_id, self::meta_key( self::META_CONTACT_ID ) );
 	}
 
