@@ -4,6 +4,9 @@ declare( strict_types=1 );
 
 namespace Switchyard\Tests\Unit;
 
+use Brain\Monkey\Functions;
+use Switchyard\Access\Rules;
+use Switchyard\Admin\PostMetaBox;
 use Switchyard\Logger\Logger;
 use Switchyard\Sync\ContactResolver;
 use Switchyard\Tests\Support\Shop;
@@ -1289,6 +1292,70 @@ final class PurchaseTagsTest extends TestCase {
 
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 		$this->assertSame( array(), $this->shop->contact_tags( 'C9' ) );
+	}
+
+	/** @return array<string, array{0: bool, 1: string, 2: bool}> */
+	public function members_on_a_list(): array {
+		$cases = array();
+
+		foreach ( array( 'woocommerce' => false, 'edd' => true ) as $store => $edd ) {
+			foreach ( array( 'linked', 'confirmed', 'unconfirmed' ) as $buyer ) {
+				$cases[ "$store, $buyer, new to the list" ]     = array( $edd, $buyer, false );
+				$cases[ "$store, $buyer, already on the list" ] = array( $edd, $buyer, true );
+			}
+		}
+
+		return $cases;
+	}
+
+	/**
+	 * A CRM that can't say who is on a list keeps the contact there, but the site
+	 * goes by its own record.
+	 *
+	 * @dataProvider members_on_a_list
+	 */
+	public function test_a_refund_ends_access_on_the_site_when_the_contact_stays_on_the_list( bool $edd, string $buyer, bool $on_list ): void {
+		$this->open_shop( true );
+		Functions\when( 'user_can' )->justReturn( false );
+		Functions\when( 'get_post_meta' )->alias(
+			static function ( int $id, string $key ) {
+				$meta = array(
+					PostMetaBox::META_PURCHASE_TAGS => array( '20' ),
+					Rules::META_ENABLED             => '1',
+					Rules::META_TAGS                => array( '20' ),
+				);
+
+				return $meta[ $key ] ?? '';
+			}
+		);
+
+		$can_read = fn (): bool => ( new Rules( $this->shop->world->tags ) )->can_access( 9, 4 );
+
+		if ( 'linked' === $buyer ) {
+			$this->shop->linked_user( 4, 'buyer@example.com' );
+		} else {
+			$this->shop->user( 4, 'buyer@example.com' );
+			$this->shop->crm->contacts['buyer@example.com'] = 'C4';
+		}
+
+		if ( 'confirmed' === $buyer ) {
+			$this->shop->world->users->confirm_email( 4 );
+		}
+
+		$this->shop->crm->tags['C4'] = $on_list ? array( '20' ) : array();
+
+		$edd ? $this->shop->edd_buy( 50, 4, 'buyer@example.com', array( 2 ) ) : $this->buy( 50, 4, 2 );
+		$this->assertTrue( $can_read() );
+
+		$edd ? $this->shop->edd_refund( 50 ) : $this->shop->refund( 50 );
+		$this->assertFalse( $can_read() );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'C4' ) );
+
+		$this->shop->world->users->on_login( 'buyer', $this->shop->users[4] );
+		$this->shop->world->users->confirm_email( 4 );
+		$this->shop->world->users->pull( 4 );
+		$this->shop->world->tags->load_tags( 4 );
+		$this->assertFalse( $can_read(), 'It does not come back.' );
 	}
 
 	/** @return array<string, array{0: bool, 1: string}> */
