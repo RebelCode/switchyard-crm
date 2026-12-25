@@ -74,7 +74,14 @@ $switchyard_clean_site = static function (): void {
 };
 
 if ( is_multisite() ) {
-	foreach ( get_sites( array( 'fields' => 'ids' ) ) as $switchyard_blog_id ) {
+	$switchyard_blog_ids = get_sites(
+		array(
+			'fields' => 'ids',
+			'number' => 0,
+		)
+	);
+
+	foreach ( $switchyard_blog_ids as $switchyard_blog_id ) {
 		switch_to_blog( (int) $switchyard_blog_id );
 		$switchyard_clean_site();
 		restore_current_blog();
