@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Switchyard\Integration\Ecommerce;
 
 use Switchyard\Crm\Exception\CrmException;
+use Switchyard\Logger\Logger;
 use Switchyard\Sync\ContactResolver;
 use Switchyard\Sync\TagEngine;
 use WP_User;
@@ -28,13 +29,15 @@ final class PurchaseTags {
 
 	private ContactResolver $resolver;
 	private TagEngine $tags;
+	private Logger $logger;
 
 	/** @var array<string, OrderStore> */
 	private array $stores = array();
 
-	public function __construct( ContactResolver $resolver, TagEngine $tags ) {
+	public function __construct( ContactResolver $resolver, TagEngine $tags, Logger $logger ) {
 		$this->resolver = $resolver;
 		$this->tags     = $tags;
+		$this->logger   = $logger;
 	}
 
 	public function register_hooks(): void {
@@ -370,6 +373,10 @@ final class PurchaseTags {
 						return;
 					}
 
+					if ( null === $current && 'contacts' === $kind ) {
+						$this->report_left_behind( $purchase, $holder, $orphan );
+					}
+
 					$orphan  = null === $current ? array() : $this->hand_over( $purchase, $kind, $current, $orphan );
 					$removed = null === $current ? true : $this->remove( $purchase, $kind, $current, $orphan );
 					$gone    = (string) $current;
@@ -404,6 +411,24 @@ final class PurchaseTags {
 		$record['tagged'] = ! $purchase->reversed && $record['tagged'];
 
 		$this->save( $purchase, $record );
+	}
+
+	/**
+	 * Merging can leave the tags on a contact with another address. There is no
+	 * safe way to tell which, so that one is for the store owner.
+	 *
+	 * @param list<string> $tags
+	 */
+	private function report_left_behind( Purchase $purchase, string $contact_id, array $tags ): void {
+		$this->logger->error(
+			'An order was refunded or cancelled, but the contact it tagged is no longer in the CRM. If that contact was merged into another one, remove these tags from it by hand.',
+			array(
+				'store'      => $purchase->store->get_slug(),
+				'order_id'   => $purchase->id,
+				'contact_id' => $contact_id,
+				'tags'       => $this->tags->labels( $tags ),
+			)
+		);
 	}
 
 	/**

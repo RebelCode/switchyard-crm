@@ -51,7 +51,7 @@ final class World {
 		$this->guests   = new GuestSync( $this->registry, $this->resolver, $this->fields, $this->settings, $logger );
 		$this->features = new Features();
 
-		$this->purchases = new PurchaseTags( $this->resolver, $this->tags );
+		$this->purchases = new PurchaseTags( $this->resolver, $this->tags, $logger );
 	}
 
 	public function connect( Provider $provider ): void {

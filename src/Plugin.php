@@ -148,7 +148,7 @@ final class Plugin {
 
 		$c->set(
 			PurchaseTags::class,
-			static fn ( Container $c ): PurchaseTags => new PurchaseTags( $c->get( ContactResolver::class ), $c->get( TagEngine::class ) )
+			static fn ( Container $c ): PurchaseTags => new PurchaseTags( $c->get( ContactResolver::class ), $c->get( TagEngine::class ), $c->get( Logger::class ) )
 		);
 
 		$c->set(

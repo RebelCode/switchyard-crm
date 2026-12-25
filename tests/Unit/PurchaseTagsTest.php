@@ -1291,6 +1291,95 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->contact_tags( 'C9' ) );
 	}
 
+	/** @return array<string, array{0: bool, 1: string}> */
+	public function merged_buyers(): array {
+		$cases = array();
+
+		foreach ( array( 'woocommerce' => false, 'edd' => true ) as $store => $edd ) {
+			foreach ( array( 'guest', 'unconfirmed', 'confirmed' ) as $buyer ) {
+				$cases[ "$store, $buyer" ] = array( $edd, $buyer );
+			}
+		}
+
+		return $cases;
+	}
+
+	/** @return list<array<string, mixed>> What the log says about tags that stay behind. */
+	private function refund_after_merge( bool $edd, string $buyer, bool $keeps_address, bool $two_orders = false ): array {
+		$logged = array();
+		$user   = 'guest' === $buyer ? 0 : 4;
+
+		$this->shop->world->logger->method( 'error' )->willReturnCallback(
+			static function ( string $message, array $context ) use ( &$logged ): void {
+				if ( str_contains( $message, 'by hand' ) ) {
+					$logged[] = $context;
+				}
+			}
+		);
+
+		if ( $user > 0 ) {
+			$this->shop->user( 4, 'buyer@example.com' );
+		}
+
+		if ( 'confirmed' === $buyer ) {
+			$this->shop->world->users->confirm_email( 4 );
+		}
+
+		foreach ( $two_orders ? array( 50, 51 ) : array( 50 ) as $id ) {
+			$edd ? $this->shop->edd_buy( $id, $user, 'buyer@example.com', array( 2 ) ) : $this->buy( $id, $user, 2 );
+		}
+
+		$this->shop->crm->tags['C9'] = array( '99' );
+		$this->shop->crm->merge_contact( 'N1', 'C9' );
+
+		if ( ! $keeps_address ) {
+			$this->shop->crm->contacts = array( 'other@example.com' => 'C9' );
+		}
+
+		$edd ? $this->shop->edd_refund( 50 ) : $this->shop->refund( 50 );
+
+		return $logged;
+	}
+
+	/**
+	 * @dataProvider merged_buyers
+	 */
+	public function test_a_refund_logs_the_tags_it_cannot_find_after_a_merge( bool $edd, string $buyer ): void {
+		$logged = $this->refund_after_merge( $edd, $buyer, false );
+
+		$this->assertSame(
+			array(
+				array(
+					'store'      => $edd ? 'edd' : 'woocommerce',
+					'order_id'   => 50,
+					'contact_id' => 'N1',
+					'tags'       => array( 20 => 'Course' ),
+				),
+			),
+			$logged
+		);
+		$this->assertSame( array( '20', '99' ), $this->shop->contact_tags( 'C9' ), 'It does not guess.' );
+
+		if ( 'guest' !== $buyer ) {
+			$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		}
+	}
+
+	/**
+	 * @dataProvider merged_buyers
+	 */
+	public function test_a_refund_logs_nothing_when_it_finds_the_merged_contact( bool $edd, string $buyer ): void {
+		$this->assertSame( array(), $this->refund_after_merge( $edd, $buyer, true ) );
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C9' ) );
+	}
+
+	/**
+	 * @dataProvider merged_buyers
+	 */
+	public function test_a_refund_after_a_merge_logs_nothing_about_a_tag_another_order_gives( bool $edd, string $buyer ): void {
+		$this->assertSame( array(), $this->refund_after_merge( $edd, $buyer, false, true ) );
+	}
+
 	public function test_a_404_for_a_tag_is_not_taken_for_a_missing_contact(): void {
 		$logger = $this->createMock( Logger::class );
 		$logger->expects( $this->once() )->method( 'error' )->with( 'Could not remove tags.' );
