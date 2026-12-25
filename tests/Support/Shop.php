@@ -113,6 +113,13 @@ final class Shop {
 				return true;
 			}
 		);
+		Functions\when( 'delete_user_meta' )->alias(
+			function ( int $id, string $key ): bool {
+				unset( $this->user_meta[ $id ][ $key ] );
+
+				return true;
+			}
+		);
 		Functions\when( 'get_permalink' )->justReturn( false );
 		Functions\when( 'get_post_meta' )->alias(
 			fn ( int $id, string $key ) => PostMetaBox::META_PURCHASE_TAGS === $key ? ( $this->products[ $id ] ?? '' ) : ''

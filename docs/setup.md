@@ -40,6 +40,11 @@ and so does a network activation link or WooCommerce's own link to confirm an
 email address. Until then the user keeps the tags they earn on the site, such as
 purchase and registration tags.
 
+A contact the sync creates for a new user works the same way: the tags they earn
+are written to it straight away, and tags and fields set in the CRM reach the
+user once their address is confirmed. Users who were linked by an earlier
+version stay linked.
+
 To confirm an address yourself, use Confirm email on the user's profile. Tools
 has the same action for every current user, which suits a site whose users
 registered before the CRM was connected. A site with its own email verification

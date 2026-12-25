@@ -11,7 +11,7 @@
 | `switchyard_refresh_tags( ?int $user_id = null )` | Pull the authoritative set from the CRM. |
 | `switchyard_sync_user( ?int $user_id, array $overrides = [] )` | Push now, skipping the queue. Returns the contact ID. |
 | `switchyard_sync_contact( string $email, array $fields, array $tags )` | Create or update a contact with no WordPress user. |
-| `switchyard_get_contact_id( ?int $user_id, bool $refresh = false )` | Resolve the CRM contact ID. |
+| `switchyard_get_contact_id( ?int $user_id, bool $refresh = false )` | The ID of the CRM contact the user is linked to. |
 | `switchyard_can_access( int $post_id, ?int $user_id = null )` | The access decision. |
 | `switchyard_available_tags()` | Every tag in the CRM, for building a UI. |
 | `switchyard_get_provider()` | The connected provider, or null. |

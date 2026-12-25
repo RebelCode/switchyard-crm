@@ -24,6 +24,9 @@ final class TagEngine {
 	private Logger $logger;
 	public const META_TAGS = 'switchyard_tags';
 
+	/** Tags the user earned on the site that were written to a contact they are no longer tied to. */
+	public const META_KEPT = 'switchyard_tags_kept';
+
 	private ?SegmentAdapter $adapter = null;
 
 	public function __construct( ProviderRegistry $registry, ContactResolver $resolver, Settings $settings, Logger $logger ) {
@@ -73,7 +76,22 @@ final class TagEngine {
 
 		update_user_meta( $user_id, ContactResolver::meta_key( self::META_TAGS ), $tags );
 
+		$kept = $this->kept_tags( $user_id );
+
+		if ( ! empty( array_diff( $kept, $tags ) ) ) {
+			update_user_meta( $user_id, ContactResolver::meta_key( self::META_KEPT ), array_values( array_intersect( $kept, $tags ) ) );
+		}
+
 		do_action( 'switchyard_tags_updated', $user_id, $tags );
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	private function kept_tags( int $user_id ): array {
+		$kept = get_user_meta( $user_id, ContactResolver::meta_key( self::META_KEPT ), true );
+
+		return is_array( $kept ) ? array_values( array_map( 'strval', $kept ) ) : array();
 	}
 
 	public function has_tag( int $user_id, string $tag ): bool {
@@ -140,7 +158,7 @@ final class TagEngine {
 		}
 
 		try {
-			$tags = $adapter->get( $contact_id );
+			$tags = array_values( array_unique( array_merge( $adapter->get( $contact_id ), $this->kept_tags( $user_id ) ) ) );
 		} catch ( CrmException $e ) {
 			$this->logger->warning(
 				'Could not read tags from the CRM.',
@@ -305,7 +323,7 @@ final class TagEngine {
 		}
 
 		if ( $user_id > 0 ) {
-			$this->set_cache( $user_id, array_merge( $linked ? $held : $cached, $resolved ) );
+			$this->set_cache( $user_id, array_merge( $linked && $readable ? array_merge( $held, $this->kept_tags( $user_id ) ) : $cached, $resolved ) );
 		}
 
 		return array(
@@ -348,7 +366,9 @@ final class TagEngine {
 			// Otherwise it is the only record of what the user was given.
 			$mirrors = $linked_id === $contact_id && $adapter->can_read_membership();
 
-			$this->set_cache( $user_id, array_diff( $this->get_tags( $user_id ), $mirrors ? $tags['contact'] : $tags['user'] ) );
+			$left = array_diff( $this->get_tags( $user_id ), $mirrors ? $tags['contact'] : $tags['user'] );
+
+			$this->set_cache( $user_id, array_merge( $left, array_diff( $this->kept_tags( $user_id ), $tags['user'] ) ) );
 
 			// The contact they are linked to now may hold some of these tags itself.
 			if ( null !== $linked_id && $linked_id !== $contact_id ) {

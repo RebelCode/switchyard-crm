@@ -194,7 +194,7 @@ final class UserSync {
 	}
 
 	public function on_delete( int $user_id ): void {
-		do_action( 'switchyard_user_deleted', $user_id, $this->resolver->cached_id( $user_id ) );
+		do_action( 'switchyard_user_deleted', $user_id, $this->resolver->cached_id( $user_id ) ?? $this->resolver->provisional_id( $user_id ) );
 	}
 
 	/**
@@ -236,8 +236,13 @@ final class UserSync {
 		try {
 			$payload    = $this->fields->to_crm( $user_id, $overrides );
 			$contact_id = $this->resolver->resolve( $user_id );
+			$confirmed  = $this->resolver->email_confirmed( $user_id );
 
-			if ( null === $contact_id && ! $this->resolver->email_confirmed( $user_id ) ) {
+			if ( null === $contact_id && ! $confirmed ) {
+				$contact_id = $this->resolver->provisional_id( $user_id );
+			}
+
+			if ( null === $contact_id && ! $confirmed ) {
 				// Asks the CRM directly so a failed lookup ends the push. Carrying
 				// on would create the contact, and most CRMs answer that with the
 				// existing one.
@@ -264,7 +269,11 @@ final class UserSync {
 
 				$contact_id = $provider->add_contact( $payload );
 
-				$this->resolver->store_id( $user_id, $contact_id );
+				if ( $confirmed ) {
+					$this->resolver->store_id( $user_id, $contact_id );
+				} else {
+					$this->resolver->store_provisional_id( $user_id, $contact_id, $user->user_email );
+				}
 
 				do_action( 'switchyard_contact_created', $user_id, $contact_id );
 			} else {

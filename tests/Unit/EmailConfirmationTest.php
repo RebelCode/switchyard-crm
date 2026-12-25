@@ -147,12 +147,4 @@ final class EmailConfirmationTest extends TestCase {
 
 		$this->assertFalse( $this->shop->world->resolver->email_confirmed( 4 ) );
 	}
-
-	public function test_a_new_user_is_linked_to_the_contact_their_registration_created(): void {
-		$this->shop->user( 7, 'new@example.com' );
-
-		$this->shop->world->users->register_user( 7 );
-
-		$this->assertSame( 'N1', $this->shop->world->resolver->cached_id( 7 ) );
-	}
 }

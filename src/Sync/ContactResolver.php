@@ -22,6 +22,9 @@ final class ContactResolver {
 	private Logger $logger;
 	public const META_CONTACT_ID = 'switchyard_contact_id';
 
+	/** A contact the sync created for a user whose email isn't confirmed, with a hash of the address it was created for. */
+	public const META_PROVISIONAL = 'switchyard_contact_id_provisional';
+
 	public const META_CONFIRMED_EMAIL = 'switchyard_confirmed_email';
 
 	public function __construct( ProviderRegistry $registry, Logger $logger ) {
@@ -45,11 +48,65 @@ final class ContactResolver {
 	}
 
 	public function store_id( int $user_id, string $contact_id ): void {
+		$this->end_provisional( $user_id, $contact_id );
+
 		update_user_meta( $user_id, self::meta_key( self::META_CONTACT_ID ), $contact_id );
 	}
 
 	public function forget( int $user_id ): void {
 		delete_user_meta( $user_id, self::meta_key( self::META_CONTACT_ID ) );
+	}
+
+	/**
+	 * The contact the sync created for this user, while they have yet to confirm
+	 * the address it was created for. Tags the user earns are written to it, but
+	 * nothing is read back from it: see resolve(), which turns it into a full
+	 * link once the address is confirmed.
+	 */
+	public function provisional_id( int $user_id ): ?string {
+		$link = get_user_meta( $user_id, self::meta_key( self::META_PROVISIONAL ), true );
+		$user = get_userdata( $user_id );
+
+		if ( ! is_array( $link ) || ! $user instanceof WP_User || ! hash_equals( $link['email'], self::email_hash( $user->user_email ) ) ) {
+			return null;
+		}
+
+		return $link['id'];
+	}
+
+	public function store_provisional_id( int $user_id, string $contact_id, string $email ): void {
+		$this->end_provisional( $user_id, $contact_id );
+
+		update_user_meta(
+			$user_id,
+			self::meta_key( self::META_PROVISIONAL ),
+			array(
+				'id'    => $contact_id,
+				'email' => self::email_hash( $email ),
+			)
+		);
+	}
+
+	/**
+	 * A user who moves to another contact, because their address changed, keeps
+	 * the tags they earned: those were only written to the first one.
+	 */
+	private function end_provisional( int $user_id, string $contact_id ): void {
+		$link = get_user_meta( $user_id, self::meta_key( self::META_PROVISIONAL ), true );
+
+		if ( ! is_array( $link ) ) {
+			return;
+		}
+
+		if ( $link['id'] !== $contact_id ) {
+			update_user_meta(
+				$user_id,
+				self::meta_key( TagEngine::META_KEPT ),
+				get_user_meta( $user_id, self::meta_key( TagEngine::META_TAGS ), true )
+			);
+		}
+
+		delete_user_meta( $user_id, self::meta_key( self::META_PROVISIONAL ) );
 	}
 
 	/**
@@ -131,6 +188,14 @@ final class ContactResolver {
 			return $this->cached_id( $user_id );
 		}
 
+		$provisional = $this->provisional_id( $user_id );
+
+		if ( null !== $provisional ) {
+			$this->store_id( $user_id, $provisional );
+
+			return $provisional;
+		}
+
 		return $this->resolve_by_email( $user->user_email, $user_id );
 	}
 
@@ -144,6 +209,12 @@ final class ContactResolver {
 
 		if ( null !== $contact_id || $this->email_confirmed( $user_id ) ) {
 			return $contact_id;
+		}
+
+		$provisional = $this->provisional_id( $user_id );
+
+		if ( null !== $provisional ) {
+			return $provisional;
 		}
 
 		$user = get_userdata( $user_id );
