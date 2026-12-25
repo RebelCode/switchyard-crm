@@ -36,6 +36,10 @@ final class PurchaseTags {
 		$this->tags     = $tags;
 	}
 
+	public function register_hooks(): void {
+		add_action( 'switchyard_moving_kept_tags', array( $this, 'on_kept_tags_moving' ), 10, 3 );
+	}
+
 	public function add_store( OrderStore $store ): void {
 		$this->stores[ $store->get_slug() ] = $store;
 	}
@@ -51,6 +55,33 @@ final class PurchaseTags {
 			$record['created'] = $contact_id;
 
 			$this->save( $purchase, $record );
+		}
+	}
+
+	/**
+	 * Makes the user's orders answer for their tags on the contact those are being
+	 * copied to, so a refund takes them back from there as well.
+	 *
+	 * @param list<string> $tags Tag IDs the contact doesn't hold yet.
+	 */
+	public function on_kept_tags_moving( int $user_id, string $contact_id, array $tags ): void {
+		foreach ( $this->stores as $store ) {
+			foreach ( $store->is_available() ? $store->purchase_ids( $user_id, '', '' ) : array() as $id ) {
+				$purchase = $store->purchase( $id );
+
+				if ( null === $purchase || $purchase->reversed ) {
+					continue;
+				}
+
+				$record = $this->record( $purchase );
+				$shared = array_intersect( $tags, $record['users'][ $user_id ] ?? array() );
+
+				if ( ! empty( $shared ) ) {
+					$record['contacts'] = $this->merge( $record['contacts'], $contact_id, $shared );
+
+					$this->save( $purchase, $record );
+				}
+			}
 		}
 	}
 

@@ -292,6 +292,7 @@ final class Plugin {
 		$this->get( Shortcodes::class )->register_hooks();
 		$this->get( BlockVisibility::class )->register_hooks();
 		$this->get( Privacy::class )->register_hooks();
+		$this->get( PurchaseTags::class )->register_hooks();
 		$this->get( Listener::class )->register_hooks();
 		$this->get( SiteTracking::class )->register_hooks();
 

@@ -50,6 +50,7 @@ return empty.
 | `switchyard_register_integrations` | Add an integration to the registry. |
 | `switchyard_contact_created` / `switchyard_contact_updated` | After a write. |
 | `switchyard_tags_updated` | The cached tag set changed. |
+| `switchyard_moving_kept_tags` | A contact is about to get tags its user earned while they were written to another one. |
 | `switchyard_order_synced` | An order was synced. Receives a normalised `Order`. |
 | `switchyard_order_refunded` | An order was refunded. |
 | `switchyard_form_submitted` | A form was processed. |

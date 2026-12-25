@@ -223,6 +223,7 @@ final class Shop {
 			'switchyard_settle_payment_tags'  => array( $this->edd, 'settle_payment_tags' ),
 			'switchyard_apply_tags_async'     => array( $this->world->users, 'apply_tags_creating_contact' ),
 			'switchyard_remove_tags_async'    => array( $this->world->tags, 'remove_tags' ),
+			'switchyard_moving_kept_tags'     => array( $this->world->purchases, 'on_kept_tags_moving' ),
 			'switchyard_refresh_user_tags'    => array( $this->world->tags, 'load_tags' ),
 		);
 

@@ -24,7 +24,11 @@ final class TagEngine {
 	private Logger $logger;
 	public const META_TAGS = 'switchyard_tags';
 
-	/** Tags the user earned on the site that were written to a contact they are no longer tied to. */
+	/**
+	 * Tags the user earned here while they weren't linked to the contact those
+	 * were written to, each with that contact. If they end up linked to another
+	 * one, it is given the tags once, and from then on the CRM decides.
+	 */
 	public const META_KEPT = 'switchyard_tags_kept';
 
 	private ?SegmentAdapter $adapter = null;
@@ -77,21 +81,97 @@ final class TagEngine {
 		update_user_meta( $user_id, ContactResolver::meta_key( self::META_TAGS ), $tags );
 
 		$kept = $this->kept_tags( $user_id );
+		$left = array_intersect_key( $kept, array_flip( $tags ) );
 
-		if ( ! empty( array_diff( $kept, $tags ) ) ) {
-			update_user_meta( $user_id, ContactResolver::meta_key( self::META_KEPT ), array_values( array_intersect( $kept, $tags ) ) );
+		if ( $left !== $kept ) {
+			update_user_meta( $user_id, ContactResolver::meta_key( self::META_KEPT ), $left );
 		}
 
 		do_action( 'switchyard_tags_updated', $user_id, $tags );
 	}
 
 	/**
-	 * @return list<string>
+	 * @return array<array-key, string> Tag ID => the contact it was written to.
 	 */
 	private function kept_tags( int $user_id ): array {
 		$kept = get_user_meta( $user_id, ContactResolver::meta_key( self::META_KEPT ), true );
 
-		return is_array( $kept ) ? array_values( array_map( 'strval', $kept ) ) : array();
+		return is_array( $kept ) ? array_map( 'strval', $kept ) : array();
+	}
+
+	/**
+	 * @param array<string> $tags Tag IDs.
+	 */
+	private function keep_unlinked( int $user_id, array $tags, string $contact_id ): void {
+		if ( $this->resolver->cached_id( $user_id ) === $contact_id ) {
+			return;
+		}
+
+		update_user_meta(
+			$user_id,
+			ContactResolver::meta_key( self::META_KEPT ),
+			array_fill_keys( $tags, $contact_id ) + $this->kept_tags( $user_id )
+		);
+	}
+
+	/**
+	 * Gives the contact a user is linked to the tags they earned before that.
+	 *
+	 * @return list<string> The tags it is still waiting for, to try again later.
+	 */
+	private function hand_over_kept( int $user_id, string $contact_id ): array {
+		$adapter = $this->adapter();
+		$kept    = $this->kept_tags( $user_id );
+
+		if ( null === $adapter || empty( $kept ) ) {
+			return array();
+		}
+
+		$waiting = array_map( 'strval', array_keys( array_diff( $kept, array( $contact_id ) ) ) );
+
+		if ( ! empty( $waiting ) && $this->is_staging( $waiting, $user_id ) ) {
+			return $waiting;
+		}
+
+		try {
+			// A tag that was deleted in the CRM since can't be given to anyone.
+			$tags     = ! empty( $waiting ) ? array_values( array_intersect( $waiting, array_map( 'strval', array_keys( $adapter->available() ) ) ) ) : array();
+			$readable = $adapter->can_read_membership();
+			$new      = $readable && ! empty( $tags ) ? array_values( array_diff( $tags, $adapter->get( $contact_id ) ) ) : $tags;
+
+			if ( $readable && ! empty( $new ) ) {
+				/**
+				 * Fires before a contact is given tags its user earned while they
+				 * were written to another one.
+				 *
+				 * @param int          $user_id    User ID.
+				 * @param string       $contact_id The contact that gets them.
+				 * @param list<string> $new        The tags it doesn't hold yet.
+				 */
+				do_action( 'switchyard_moving_kept_tags', $user_id, $contact_id, $new );
+			}
+
+			$adapter->apply( $contact_id, $new );
+
+			if ( $readable && ! empty( $new ) && ! empty( array_diff( $new, $adapter->get( $contact_id ) ) ) ) {
+				return $waiting;
+			}
+		} catch ( CrmException $e ) {
+			$this->logger->warning(
+				'Could not give the contact the tags this user already had, so this will be tried again.',
+				array(
+					'error'   => $e->getMessage(),
+					'tags'    => $waiting,
+					'user_id' => $user_id,
+				)
+			);
+
+			return $waiting;
+		}
+
+		delete_user_meta( $user_id, ContactResolver::meta_key( self::META_KEPT ) );
+
+		return array();
 	}
 
 	public function has_tag( int $user_id, string $tag ): bool {
@@ -147,7 +227,7 @@ final class TagEngine {
 	public function load_tags( int $user_id ): array {
 		$adapter = $this->adapter();
 
-		if ( null === $adapter || ! $adapter->can_read_membership() ) {
+		if ( null === $adapter || ( ! $adapter->can_read_membership() && empty( $this->kept_tags( $user_id ) ) ) ) {
 			return $this->get_tags( $user_id );
 		}
 
@@ -157,8 +237,14 @@ final class TagEngine {
 			return $this->get_tags( $user_id );
 		}
 
+		$waiting = $this->hand_over_kept( $user_id, $contact_id );
+
+		if ( ! $adapter->can_read_membership() ) {
+			return $this->get_tags( $user_id );
+		}
+
 		try {
-			$tags = array_values( array_unique( array_merge( $adapter->get( $contact_id ), $this->kept_tags( $user_id ) ) ) );
+			$tags = array_values( array_unique( array_merge( $adapter->get( $contact_id ), $waiting ) ) );
 		} catch ( CrmException $e ) {
 			$this->logger->warning(
 				'Could not read tags from the CRM.',
@@ -267,6 +353,10 @@ final class TagEngine {
 				: array_values( array_diff( $current, $delta ) )
 		);
 
+		if ( $applying ) {
+			$this->keep_unlinked( $user_id, $delta, $contact_id );
+		}
+
 		return true;
 	}
 
@@ -300,10 +390,13 @@ final class TagEngine {
 		$cached   = $user_id > 0 ? $this->get_tags( $user_id ) : array();
 		$linked   = $user_id > 0 && $this->resolver->cached_id( $user_id ) === $contact_id;
 		$readable = $adapter->can_read_membership();
+		$waiting  = $linked ? $this->hand_over_kept( $user_id, $contact_id ) : array();
 
 		try {
+			$there = $adapter->get( $contact_id );
+
 			if ( $readable ) {
-				$held = $adapter->get( $contact_id );
+				$held = array_merge( $there, $waiting );
 			} else {
 				// With no way to tell what the contact holds, claim nothing.
 				$held = null !== $known ? array_merge( $known, $cached ) : $resolved;
@@ -311,7 +404,7 @@ final class TagEngine {
 
 			$new = array_values( array_diff( $resolved, $held ) );
 
-			$adapter->apply( $contact_id, $readable ? $new : $resolved );
+			$adapter->apply( $contact_id, array_values( array_diff( $resolved, $there ) ) );
 		} catch ( CrmException $e ) {
 			$this->logger->error(
 				'Could not apply tags.',
@@ -326,7 +419,8 @@ final class TagEngine {
 		}
 
 		if ( $user_id > 0 ) {
-			$this->set_cache( $user_id, array_merge( $linked && $readable ? array_merge( $held, $this->kept_tags( $user_id ) ) : $cached, $resolved ) );
+			$this->set_cache( $user_id, array_merge( $linked && $readable ? $held : $cached, $resolved ) );
+			$this->keep_unlinked( $user_id, $resolved, $contact_id );
 		}
 
 		return array(

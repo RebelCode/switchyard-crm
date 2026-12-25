@@ -45,6 +45,9 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 
 	public bool $lookups_down = false;
 
+	/** Accepts tags without storing them. */
+	public bool $forgets_tags = false;
+
 	public function get_contact_id( string $email ): ?string {
 		if ( $this->down || $this->lookups_down ) {
 			throw new CrmException( 'Down.' );
@@ -102,6 +105,11 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 		}
 
 		$this->applied[ $contact_id ] = $tag_ids;
+
+		if ( $this->forgets_tags ) {
+			return;
+		}
+
 		$this->tags[ $contact_id ]    = array_values( array_unique( array_merge( $this->tags[ $contact_id ] ?? array(), $tag_ids ) ) );
 	}
 

@@ -59,8 +59,7 @@ final class ContactResolver {
 	}
 
 	public function store_id( int $user_id, string $contact_id ): void {
-		$this->end_provisional( $user_id, $contact_id );
-
+		delete_user_meta( $user_id, self::meta_key( self::META_PROVISIONAL ) );
 		update_user_meta( $user_id, self::meta_key( self::META_CONTACT_ID ), $contact_id );
 	}
 
@@ -86,8 +85,6 @@ final class ContactResolver {
 	}
 
 	public function store_provisional_id( int $user_id, string $contact_id, string $email ): void {
-		$this->end_provisional( $user_id, $contact_id );
-
 		update_user_meta(
 			$user_id,
 			self::meta_key( self::META_PROVISIONAL ),
@@ -96,28 +93,6 @@ final class ContactResolver {
 				'email' => self::email_hash( $email ),
 			)
 		);
-	}
-
-	/**
-	 * A user who moves to another contact, because their address changed, keeps
-	 * the tags they earned: those were only written to the first one.
-	 */
-	private function end_provisional( int $user_id, string $contact_id ): void {
-		$link = get_user_meta( $user_id, self::meta_key( self::META_PROVISIONAL ), true );
-
-		if ( ! is_array( $link ) ) {
-			return;
-		}
-
-		if ( $link['id'] !== $contact_id ) {
-			update_user_meta(
-				$user_id,
-				self::meta_key( TagEngine::META_KEPT ),
-				get_user_meta( $user_id, self::meta_key( TagEngine::META_TAGS ), true )
-			);
-		}
-
-		delete_user_meta( $user_id, self::meta_key( self::META_PROVISIONAL ) );
 	}
 
 	/**
