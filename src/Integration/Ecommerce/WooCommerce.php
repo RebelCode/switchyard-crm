@@ -35,6 +35,9 @@ final class WooCommerce extends AbstractIntegration implements OrderStore {
 
 	private const META_SYNCED = '_switchyard_synced';
 
+	/** Set on an order from an earlier version that left a paid status without a payment date. */
+	private const META_WAS_PAID = '_switchyard_was_paid';
+
 	private const REVERSED_STATUSES = array( 'cancelled', 'refunded', 'failed' );
 
 	private ContactResolver $resolver;
@@ -152,7 +155,7 @@ final class WooCommerce extends AbstractIntegration implements OrderStore {
  */
 	public function on_status_changed( int $order_id, string $from, string $to, $order = null ): void {
 		$this->guard(
-			function () use ( $order_id, $to, $order ): void {
+			function () use ( $order_id, $from, $to, $order ): void {
 				if ( ! $order instanceof WC_Order ) {
 					$order = wc_get_order( $order_id );
 				}
@@ -165,6 +168,11 @@ final class WooCommerce extends AbstractIntegration implements OrderStore {
 				// transitions and orders created in the admin.
 				if ( ! $order->get_meta( self::META_SYNCED ) ) {
 					$this->sync_order( $order );
+				}
+
+				if ( null === $order->get_date_paid() && ! is_array( $order->get_meta( PurchaseTags::META_RECORD ) ) && in_array( $from, wc_get_is_paid_statuses(), true ) ) {
+					$order->update_meta_data( self::META_WAS_PAID, 1 );
+					$order->save();
 				}
 
 				if ( $this->has_been_paid( $order ) || in_array( $to, self::REVERSED_STATUSES, true ) ) {
@@ -341,7 +349,7 @@ final class WooCommerce extends AbstractIntegration implements OrderStore {
 		// Earlier versions gave the tags at checkout and kept no record of them. A
 		// cash on delivery order has no payment date until it is completed.
 		$purchase->legacy = ! is_array( $record ) && $order->get_meta( self::META_SYNCED )
-			&& ( null !== $order->get_date_paid() || $order->is_paid() || $order->has_status( 'refunded' ) );
+			&& ( null !== $order->get_date_paid() || $order->is_paid() || $order->get_meta( self::META_WAS_PAID ) );
 
 		foreach ( $order->get_items() as $item ) {
 			$quantity = abs( $order->get_qty_refunded_for_item( $item->get_id() ) );

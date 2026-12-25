@@ -257,6 +257,40 @@ final class WooCommerceTagsTest extends TestCase {
 		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C4' ) );
 	}
 
+	/** @return array<string, array{0: list<string>, 1: list<string>}> */
+	public function undone_on_upgrade(): array {
+		return array(
+			'processing, cancelled'          => array( array( 'processing', 'cancelled' ), array( '99' ) ),
+			'processing, failed'             => array( array( 'processing', 'failed' ), array( '99' ) ),
+			'processing, refunded'           => array( array( 'processing', 'refunded' ), array( '99' ) ),
+			'processing, on hold, cancelled' => array( array( 'processing', 'on-hold', 'cancelled' ), array( '99' ) ),
+			'on hold, cancelled'             => array( array( 'on-hold', 'cancelled' ), array( '10', '99' ) ),
+			'on hold, failed'                => array( array( 'on-hold', 'failed' ), array( '10', '99' ) ),
+			'on hold, refunded'              => array( array( 'on-hold', 'refunded' ), array( '10', '99' ) ),
+		);
+	}
+
+	/**
+	 * @dataProvider undone_on_upgrade
+	 *
+	 * @param list<string> $statuses
+	 * @param list<string> $left
+	 */
+	public function test_an_order_from_an_earlier_version_without_a_payment_date_goes_by_the_status_it_had( array $statuses, array $left ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com', array( '10', '99' ) );
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1 ) );
+
+		WC_Order::$stored[50]->status = (string) array_shift( $statuses );
+		WC_Order::$stored[50]->meta   = array( '_switchyard_synced' => 1700000000 );
+
+		foreach ( $statuses as $status ) {
+			$this->shop->move( 50, $status );
+		}
+
+		$this->assertSame( $left, $this->shop->user_tags( 4 ) );
+		$this->assertSame( $left, $this->shop->contact_tags( 'C4' ) );
+	}
+
 	public function test_an_order_that_was_refunded_without_ever_being_paid_takes_nothing(): void {
 		$this->shop->linked_user( 4, 'buyer@example.com', array( '10', '99' ) );
 		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1 ) );
