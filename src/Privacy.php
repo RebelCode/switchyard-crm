@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Switchyard;
 
+use Switchyard\Integration\Ecommerce\PurchaseTags;
 use Switchyard\Logger\LogTable;
 use Switchyard\Sync\ContactResolver;
 use Switchyard\Sync\TagEngine;
@@ -24,9 +25,11 @@ final class Privacy {
 
 	private ContactResolver $resolver;
 	private TagEngine $tags;
-	public function __construct( ContactResolver $resolver, TagEngine $tags ) {
-		$this->resolver = $resolver;
-		$this->tags     = $tags;
+	private PurchaseTags $purchases;
+	public function __construct( ContactResolver $resolver, TagEngine $tags, PurchaseTags $purchases ) {
+		$this->resolver  = $resolver;
+		$this->tags      = $tags;
+		$this->purchases = $purchases;
 	}
 	public function register_hooks(): void {
 		add_filter( 'wp_privacy_personal_data_exporters', array( $this, 'register_exporter' ) );
@@ -52,12 +55,14 @@ final class Privacy {
 	 * @return array<string, array<string, mixed>>
 	 */
 	public function register_eraser( array $erasers ): array {
-		$erasers['switchyard-crm'] = array(
-			'eraser_friendly_name' => __( 'Switchyard CRM', 'switchyard-crm' ),
-			'callback'             => array( $this, 'erase' ),
-		);
-
-		return $erasers;
+		// First, because the stores' own erasers take the email off the orders it
+		// has to find.
+		return array(
+			'switchyard-crm' => array(
+				'eraser_friendly_name' => __( 'Switchyard CRM', 'switchyard-crm' ),
+				'callback'             => array( $this, 'erase' ),
+			),
+		) + $erasers;
 	}
 
 	/**
@@ -68,6 +73,7 @@ final class Privacy {
 
 		$data = array();
 		$user = get_user_by( 'email', $email );
+		$id   = null;
 
 		if ( $user instanceof \WP_User ) {
 			$rows = array();
@@ -117,6 +123,28 @@ final class Privacy {
 					'data'        => $rows,
 				);
 			}
+		}
+
+		foreach ( $this->purchases->personal_data( $user instanceof \WP_User ? $user->ID : 0, $email, $id ?? '' ) as $order ) {
+			$data[] = array(
+				'group_id'    => 'switchyard-crm-orders',
+				'group_label' => __( 'CRM order tags', 'switchyard-crm' ),
+				'item_id'     => 'switchyard-crm-' . $order['store'] . '-' . $order['id'],
+				'data'        => array(
+					array(
+						'name'  => __( 'Order', 'switchyard-crm' ),
+						'value' => (string) $order['id'],
+					),
+					array(
+						'name'  => __( 'CRM contact ID', 'switchyard-crm' ),
+						'value' => $order['contact'],
+					),
+					array(
+						'name'  => __( 'CRM tags', 'switchyard-crm' ),
+						'value' => implode( ', ', $order['tags'] ),
+					),
+				),
+			);
 		}
 
 		$table = LogTable::name();
@@ -174,6 +202,8 @@ final class Privacy {
 				$removed = delete_user_meta( $user->ID, $key ) || $removed;
 			}
 		}
+
+		$removed = $this->purchases->erase_personal_data( $user instanceof \WP_User ? $user->ID : 0, $email, $contact ?? '' ) || $removed;
 
 		$table = LogTable::name();
 		$like  = '%' . $wpdb->esc_like( $email ) . '%';

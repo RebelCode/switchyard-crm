@@ -87,7 +87,7 @@ final class PrivacyTest extends TestCase {
 	private function privacy(): Privacy {
 		$world = new World( new FakeCrm(), $this->createMock( Logger::class ) );
 
-		return new Privacy( $world->resolver, $world->tags );
+		return new Privacy( $world->resolver, $world->tags, $world->purchases );
 	}
 
 	public function test_the_export_lists_the_contact_id_tags_and_sync_time(): void {

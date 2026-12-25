@@ -86,6 +86,68 @@ final class PurchaseTags {
 	}
 
 	/**
+	 * What the orders of a person say about them.
+	 *
+	 * @return list<array{store: string, id: int, contact: string, tags: list<string>}>
+	 */
+	public function personal_data( int $user_id, string $email, string $contact_id ): array {
+		$data = array();
+
+		foreach ( $this->recorded( $user_id, $email, $contact_id ) as $purchase ) {
+			$record = $this->record( $purchase );
+			$data[] = array(
+				'store'   => $purchase->store->get_slug(),
+				'id'      => $purchase->id,
+				'contact' => '' !== $record['contact'] ? $record['contact'] : $record['created'],
+				'tags'    => array_values( array_unique( array_merge( $record['order'], ...array_values( $record['items'] ) ) ) ),
+			);
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Forgets who the orders of a person tagged and with what, but not that they
+	 * did, or the next status change would tag the person again.
+	 *
+	 * @return bool Whether there was anything to forget.
+	 */
+	public function erase_personal_data( int $user_id, string $email, string $contact_id ): bool {
+		$purchases = $this->recorded( $user_id, $email, $contact_id );
+
+		foreach ( $purchases as $purchase ) {
+			$purchase->store->save_purchase_meta(
+				$purchase->id,
+				array(
+					self::META_RECORD  => array( 'tagged' => true ),
+					self::META_CONTACT => '',
+				)
+			);
+		}
+
+		return ! empty( $purchases );
+	}
+
+	/**
+	 * @return list<Purchase> The person's orders that name a contact.
+	 */
+	private function recorded( int $user_id, string $email, string $contact_id ): array {
+		$purchases = array();
+
+		foreach ( $this->stores as $store ) {
+			foreach ( $store->is_available() ? $store->purchase_ids( $user_id, array( $email ), $contact_id ) : array() as $id ) {
+				$purchase = $store->purchase( $id );
+
+				if ( null !== $purchase && '' !== $this->record( $purchase )['contact'] . $this->record( $purchase )['created'] ) {
+					$purchases[] = $purchase;
+				}
+			}
+		}
+
+		return $purchases;
+	}
+
+	/**
 	 * Brings the customer's tags in line with where the order stands now. It
 	 * reads the order afresh, so running it twice or late is harmless.
 	 *

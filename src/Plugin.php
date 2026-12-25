@@ -248,7 +248,7 @@ final class Plugin {
 
 		$c->set(
 			Privacy::class,
-			static fn ( Container $c ): Privacy => new Privacy( $c->get( ContactResolver::class ), $c->get( TagEngine::class ) )
+			static fn ( Container $c ): Privacy => new Privacy( $c->get( ContactResolver::class ), $c->get( TagEngine::class ), $c->get( PurchaseTags::class ) )
 		);
 
 		$c->set(

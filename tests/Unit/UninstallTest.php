@@ -36,7 +36,7 @@ final class UninstallTest extends TestCase {
 			}
 
 			public function get_var( string $query ): string {
-				return 'wp_actionscheduler_actions';
+				return str_replace( 'SHOW TABLES LIKE ', '', $query );
 			}
 
 			public function query( string $query ): int {
@@ -57,5 +57,9 @@ final class UninstallTest extends TestCase {
 		$this->assertStringContainsString( "switchyard\\_wc\\_%", $sql );
 		$this->assertStringContainsString( 'wp_actionscheduler_actions a INNER JOIN wp_actionscheduler_groups g', $sql );
 		$this->assertStringContainsString( "g.slug = 'switchyard'", $sql );
+
+		foreach ( array( 'wp_postmeta', 'wp_wc_orders_meta', 'wp_edd_ordermeta' ) as $table ) {
+			$this->assertStringContainsString( "DELETE FROM {$table} WHERE meta_key LIKE '\_switchyard\_%'", $sql );
+		}
 	}
 }

@@ -39,6 +39,17 @@ $switchyard_clean_site = static function (): void {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query( "DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE '\_switchyard\_%'" );
 
+	// Order meta, for stores that keep orders in their own tables.
+	foreach ( array( 'wc_orders_meta', 'edd_ordermeta' ) as $table ) {
+		$table = $wpdb->prefix . $table;
+
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table ) {
+			$wpdb->query( "DELETE FROM {$table} WHERE meta_key LIKE '\_switchyard\_%'" );
+		}
+		// phpcs:enable
+	}
+
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query( "DELETE FROM {$wpdb->termmeta} WHERE meta_key LIKE 'switchyard\_%'" );
 
