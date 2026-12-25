@@ -490,6 +490,114 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 	}
 
+	/** @return array<string, array{0: bool, 1: int, 2: bool}> */
+	public function confirmed_while_pending(): array {
+		$cases = array();
+
+		foreach ( $this->crm_kinds() as $kind => list( $lists_only ) ) {
+			foreach ( array( 'logged in' => 4, 'logged out' => 0 ) as $who => $session ) {
+				$cases[ "$kind, $who, confirmed before the purchases" ] = array( $lists_only, $session, true );
+				$cases[ "$kind, $who, confirmed after the purchases" ]  = array( $lists_only, $session, false );
+			}
+		}
+
+		return $cases;
+	}
+
+	/**
+	 * A password reset confirms the address, while EDD goes on waiting for its own link.
+	 *
+	 * @dataProvider confirmed_while_pending
+	 */
+	public function test_a_confirmed_address_counts_while_edd_still_waits_for_its_own_verification( bool $lists_only, int $session, bool $confirmed_first ): void {
+		$this->open_shop( $lists_only );
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_set_pending( 4 );
+
+		if ( $confirmed_first ) {
+			$this->shop->world->users->confirm_email( 4 );
+		}
+
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1, 2 ), $session );
+		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 2 ), $session );
+
+		if ( ! $confirmed_first ) {
+			$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+			$this->shop->world->users->confirm_email( 4 );
+		}
+
+		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: list<string>, 1: bool, 2: bool}> */
+	public function ways_back(): array {
+		$cases = array();
+		$steps = array( 'confirm', 'buy', 'take address', 'verify', 'give address back' );
+		$mix   = static function ( array $done, array $left ) use ( &$mix, &$cases, $steps ): void {
+			if ( empty( $left ) ) {
+				if ( array_search( 'take address', $done, true ) < array_search( 'give address back', $done, true ) ) {
+					foreach ( array( 'attached on verification' => false, 'attached at once' => true ) as $when => $at_once ) {
+						foreach ( array( 'tags' => false, 'lists' => true ) as $kind => $lists_only ) {
+							$cases[ implode( ', ', $done ) . ", $when, $kind" ] = array( $done, $at_once, $lists_only );
+						}
+					}
+				}
+
+				return;
+			}
+
+			foreach ( $left as $step ) {
+				$mix( array_merge( $done, array( $step ) ), array_values( array_diff( $left, array( $step ) ) ) );
+			}
+		};
+
+		$mix( array(), $steps );
+
+		return $cases;
+	}
+
+	/**
+	 * What someone confirmed for their own address says nothing about a stranger's,
+	 * however they move between the two while EDD is waiting.
+	 *
+	 * @dataProvider ways_back
+	 * @param list<string> $order
+	 */
+	public function test_a_confirmed_address_gives_nothing_from_a_strangers_payment_while_edd_waits( array $order, bool $at_once, bool $lists_only ): void {
+		$this->open_shop( $lists_only );
+		$this->shop->user( 4, 'own@example.com' );
+		$this->shop->edd_set_pending( 4 );
+
+		foreach ( $order as $n => $step ) {
+			if ( 'buy' === $step ) {
+				$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1, 2 ), 0 );
+			} elseif ( 'verify' === $step ) {
+				$this->shop->edd_verify( 4 );
+			} elseif ( 'take address' === $step ) {
+				$this->shop->users[4]->user_email = 'buyer@example.com';
+			} elseif ( 'give address back' === $step ) {
+				$this->shop->users[4]->user_email = 'own@example.com';
+			} elseif ( 'own@example.com' === $this->shop->users[4]->user_email ) {
+				$this->shop->world->users->confirm_email( 4 );
+			}
+
+			if ( $at_once ) {
+				$this->shop->edd_attach( 4 );
+			}
+
+			$this->shop->edd_buy( 80 + $n, 0, 'buyer@example.com', array( 2 ), 0 );
+			$this->shop->edd->settle_user_payments( 4 );
+			$this->shop->world->tags->load_tags( 4 );
+			$this->assertSame( array(), $this->shop->user_tags( 4 ), $step );
+		}
+	}
+
 	public function test_a_payment_made_while_pending_gives_all_its_tags_after_another_one_is_refunded(): void {
 		$this->shop->user( 4, 'buyer@example.com' );
 		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );

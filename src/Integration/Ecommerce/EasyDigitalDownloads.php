@@ -246,9 +246,9 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 	 *
 	 * EDD puts a payment on whichever account or customer record has the address
 	 * the buyer typed, which says nothing about who that account is. So it only
-	 * counts as the account's when there is proof, and never while EDD itself is
-	 * waiting for the account to be verified. What an account was already tagged
-	 * for stays its own.
+	 * counts as the account's when there is proof. While EDD itself is waiting for
+	 * the account to be verified, that starts with a confirmed address. What an
+	 * account was already tagged for stays its own.
 	 */
 	private function buyer_id( int $payment_id ): int {
 		$user_id = max( 0, (int) edd_get_payment_user_id( $payment_id ) );
@@ -257,7 +257,9 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 			return $user_id;
 		}
 
-		if ( function_exists( 'edd_user_pending_verification' ) && edd_user_pending_verification( $user_id ) ) {
+		$pending = function_exists( 'edd_user_pending_verification' ) && edd_user_pending_verification( $user_id );
+
+		if ( $pending && ! $this->resolver->email_confirmed( $user_id ) ) {
 			return 0;
 		}
 
