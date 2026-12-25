@@ -219,11 +219,25 @@ final class MailerLite extends AbstractProvider implements SupportsLists, Suppor
 		}
 	}
 
+	/**
+	 * A 404 is for one group, which is gone or which they never had, unless every
+	 * group gets one: then the subscriber can be what is missing.
+	 */
 	public function remove_from_lists( string $contact_id, array $list_ids ): void {
+		$missing = 0;
+
 		foreach ( $list_ids as $list_id ) {
-			$this->http()->delete(
-				sprintf( '/subscribers/%s/groups/%s', rawurlencode( $contact_id ), rawurlencode( $list_id ) )
-			);
+			try {
+				$this->http()->delete(
+					sprintf( '/subscribers/%s/groups/%s', rawurlencode( $contact_id ), rawurlencode( $list_id ) )
+				);
+			} catch ( NotFoundException $exception ) {
+				++$missing;
+			}
+		}
+
+		if ( $missing > 0 && count( $list_ids ) === $missing ) {
+			$this->load_contact( $contact_id );
 		}
 	}
 

@@ -9,6 +9,7 @@ use Switchyard\Crm\Contracts\SupportsTags;
 use Switchyard\Crm\Contracts\SupportsWebhooks;
 use Switchyard\Crm\Exception\ConnectionException;
 use Switchyard\Crm\Exception\CrmException;
+use Switchyard\Crm\Exception\NotFoundException;
 use Switchyard\Webhook\Payload;
 use WP_REST_Request;
 
@@ -217,11 +218,25 @@ final class Kit extends AbstractProvider implements SupportsTags, SupportsWebhoo
 		}
 	}
 
+	/**
+	 * A 404 is for one tag, which is gone or which they never had, unless every
+	 * tag gets one: then the subscriber can be what is missing.
+	 */
 	public function remove_tags( string $contact_id, array $tag_ids ): void {
+		$missing = 0;
+
 		foreach ( $tag_ids as $tag_id ) {
-			$this->http()->delete(
-				sprintf( '/tags/%s/subscribers/%s', rawurlencode( $tag_id ), rawurlencode( $contact_id ) )
-			);
+			try {
+				$this->http()->delete(
+					sprintf( '/tags/%s/subscribers/%s', rawurlencode( $tag_id ), rawurlencode( $contact_id ) )
+				);
+			} catch ( NotFoundException $exception ) {
+				++$missing;
+			}
+		}
+
+		if ( $missing > 0 && count( $tag_ids ) === $missing ) {
+			$this->load_contact( $contact_id );
 		}
 	}
 

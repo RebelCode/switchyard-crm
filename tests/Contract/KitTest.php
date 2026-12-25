@@ -5,6 +5,8 @@ declare( strict_types=1 );
 namespace Switchyard\Tests\Contract;
 
 use Switchyard\Crm\Contracts\Provider;
+use Switchyard\Crm\Exception\CrmException;
+use Switchyard\Crm\Exception\NotFoundException;
 use Switchyard\Crm\Provider\Kit;
 
 final class KitTest extends ProviderContractTestCase {
@@ -72,5 +74,66 @@ final class KitTest extends ProviderContractTestCase {
 		$this->provider()->remove_tags( '5501', array( '31' ) );
 
 		$this->assertRequested( 'DELETE https://api.kit.com/v4/tags/31/subscribers/5501' );
+	}
+
+	/** @param array<string, int> $statuses Request => status. */
+	private function answer( array $statuses ): void {
+		$fixtures = array();
+
+		foreach ( $statuses as $request => $status ) {
+			$fixtures[ $request ] = array(
+				'status' => $status,
+				'body'   => '{}',
+			);
+		}
+
+		$this->install_transport( $fixtures + $this->fixtures() );
+	}
+
+	public function test_a_404_for_one_tag_does_not_stop_the_others(): void {
+		$this->answer( array( 'DELETE https://api.kit.com/v4/tags/31/subscribers/5501' => 404 ) );
+
+		$this->provider()->remove_tags( '5501', array( '31', '32' ) );
+
+		$this->assertRequested( 'DELETE https://api.kit.com/v4/tags/32/subscribers/5501' );
+	}
+
+	public function test_404s_for_every_tag_are_ignored_while_the_subscriber_exists(): void {
+		$this->answer(
+			array(
+				'DELETE https://api.kit.com/v4/tags/31/subscribers/5501' => 404,
+				'DELETE https://api.kit.com/v4/tags/32/subscribers/5501' => 404,
+			)
+		);
+
+		$this->provider()->remove_tags( '5501', array( '31', '32' ) );
+
+		$this->assertRequested( 'DELETE https://api.kit.com/v4/tags/32/subscribers/5501' );
+	}
+
+	public function test_a_missing_subscriber_is_reported(): void {
+		$this->answer(
+			array(
+				'DELETE https://api.kit.com/v4' => 404,
+				'GET https://api.kit.com/v4/subscribers/5501' => 404,
+			)
+		);
+
+		$this->expectException( NotFoundException::class );
+
+		$this->provider()->remove_tags( '5501', array( '31', '32' ) );
+	}
+
+	public function test_another_error_for_a_tag_is_reported(): void {
+		$this->answer(
+			array(
+				'DELETE https://api.kit.com/v4/tags/31/subscribers/5501' => 404,
+				'DELETE https://api.kit.com/v4/tags/32/subscribers/5501' => 400,
+			)
+		);
+
+		$this->expectException( CrmException::class );
+
+		$this->provider()->remove_tags( '5501', array( '31', '32' ) );
 	}
 }
