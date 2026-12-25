@@ -194,9 +194,10 @@ final class Privacy {
 
 			foreach ( array( UserSync::META_LAST_SYNC, ContactResolver::META_CONTACT_ID, ContactResolver::META_PROVISIONAL, ContactResolver::META_CONFIRMED_EMAIL, TagEngine::META_TAGS, TagEngine::META_KEPT ) as $key ) {
 				$removed = delete_user_meta( $user->ID, ContactResolver::meta_key( $key ) ) || $removed;
-			}
 
-			$removed = delete_user_meta( $user->ID, ContactResolver::META_CONFIRMED_EMAIL ) || $removed;
+				// From before the site joined a network, when keys had no blog ID.
+				$removed = delete_user_meta( $user->ID, $key ) || $removed;
+			}
 
 			foreach ( self::STORE_META as $key ) {
 				$removed = delete_user_meta( $user->ID, $key ) || $removed;

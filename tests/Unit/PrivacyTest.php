@@ -108,6 +108,26 @@ final class PrivacyTest extends TestCase {
 		$this->assertStringContainsString( "DELETE FROM", $GLOBALS['wpdb']->queries[0] );
 	}
 
+	public function test_the_eraser_also_clears_what_was_stored_before_the_site_joined_a_network(): void {
+		Functions\when( 'is_multisite' )->justReturn( true );
+		Functions\when( 'get_current_blog_id' )->justReturn( 2 );
+
+		foreach ( array( 'contact_id', 'provisional_id', 'confirmed_email', 'tags', 'last_sync' ) as $key ) {
+			$this->meta[4][ 'switchyard_' . $key . '_2' ] = 'x';
+		}
+
+		$this->meta[4]['switchyard_contact_id_3'] = 'C3';
+
+		$this->privacy()->erase( 'alice@example.com' );
+
+		$this->assertArrayNotHasKey( 'switchyard_contact_id', $this->meta[4] );
+		$this->assertArrayNotHasKey( 'switchyard_tags', $this->meta[4] );
+		$this->assertArrayNotHasKey( 'switchyard_last_sync', $this->meta[4] );
+		$this->assertArrayNotHasKey( 'switchyard_contact_id_2', $this->meta[4] );
+		$this->assertArrayNotHasKey( 'switchyard_tags_2', $this->meta[4] );
+		$this->assertSame( 'C3', $this->meta[4]['switchyard_contact_id_3'], 'Another site erases its own.' );
+	}
+
 	public function test_the_eraser_also_matches_url_encoded_log_rows_and_extended_job_args(): void {
 		$this->privacy()->erase( 'alice@example.com' );
 
