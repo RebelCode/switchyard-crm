@@ -40,6 +40,8 @@ final class UserSync {
 	/** @var array<int, bool> */
 	private array $in_flight = array();
 
+	private bool $erasing = false;
+
 	public function __construct( ProviderRegistry $registry, ContactResolver $resolver, FieldMap $fields, TagEngine $tags, Queue $queue, Settings $settings, Logger $logger ) {
 		$this->registry = $registry;
 		$this->resolver = $resolver;
@@ -55,6 +57,7 @@ final class UserSync {
 		add_action( 'profile_update', array( $this, 'on_profile_update' ), 20, 2 );
 		add_action( 'wp_login', array( $this, 'on_login' ), 20, 2 );
 		add_action( 'delete_user', array( $this, 'on_delete' ) );
+		add_filter( 'wp_privacy_personal_data_erasers', array( $this, 'hold_during_erasure' ), PHP_INT_MAX );
 
 		// Both follow a link that was sent to the user's address.
 		add_action( 'password_reset', array( $this, 'on_email_link_used' ) );
@@ -160,10 +163,39 @@ final class UserSync {
 	}
 
 	/**
+	 * Erasing a person's data can update their profile, WooCommerce's eraser for
+	 * one does. That must not send what is left of it to the CRM again.
+	 *
+	 * @param array<string, array<string, mixed>> $erasers
+	 * @return array<string, array<string, mixed>>
+	 */
+	public function hold_during_erasure( array $erasers ): array {
+		foreach ( $erasers as $key => $eraser ) {
+			$callback = $eraser['callback'] ?? null;
+
+			if ( ! is_callable( $callback ) ) {
+				continue;
+			}
+
+			$erasers[ $key ]['callback'] = function ( ...$args ) use ( $callback ) {
+				$this->erasing = true;
+
+				try {
+					return $callback( ...$args );
+				} finally {
+					$this->erasing = false;
+				}
+			};
+		}
+
+		return $erasers;
+	}
+
+	/**
  * @param mixed $old_data
  */
 	public function on_profile_update( int $user_id, $old_data = null ): void {
-		if ( ! $this->settings->bool( 'sync_on_profile_update' ) ) {
+		if ( $this->erasing || ! $this->settings->bool( 'sync_on_profile_update' ) ) {
 			return;
 		}
 

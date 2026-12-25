@@ -45,6 +45,9 @@ final class Shop {
 	/** @var array<string, mixed> */
 	public array $settings = array( 'async_sync' => false );
 
+	/** @var array<string, array{crm_field: string, type: string, active: bool}> */
+	public array $field_map = array();
+
 	public bool $hold_jobs = false;
 
 	/** Who is logged in, 0 for nobody. */
@@ -88,6 +91,7 @@ final class Shop {
 			function ( string $name, $fallback = false ) {
 				$options = array(
 					'switchyard_settings'                => $this->settings,
+					'switchyard_field_map'               => $this->field_map,
 					'switchyard_integration_woocommerce' => $this->options,
 					'switchyard_integration_edd'         => $this->options,
 				);

@@ -191,6 +191,64 @@ final class OrderPrivacyTest extends TestCase {
 		$this->assertSame( array(), $this->privacy()->erase( 'buyer@example.com' )['messages'] );
 	}
 
+	/** @return array<string, array{0: bool, 1: bool}> */
+	public function eraser_orders(): array {
+		return array(
+			'ours first, linked'      => array( true, true ),
+			'ours last, linked'       => array( false, true ),
+			'ours first, not linked'  => array( true, false ),
+			'ours last, not linked'   => array( false, false ),
+		);
+	}
+
+	/**
+	 * WooCommerce empties the customer's address fields, which updates the profile.
+	 *
+	 * @dataProvider eraser_orders
+	 */
+	public function test_an_erasure_does_not_sync_the_person_again( bool $first, bool $linked ): void {
+		$this->shop->field_map = array(
+			'user_email' => array(
+				'crm_field' => 'email',
+				'type'      => 'text',
+				'active'    => true,
+			),
+		);
+
+		$linked ? $this->shop->linked_user( 4, 'buyer@example.com' ) : $this->shop->user( 4, 'buyer@example.com' );
+
+		$users = $this->shop->world->users;
+		$woo   = array(
+			'woocommerce-customer-data' => array(
+				'eraser_friendly_name' => 'WooCommerce',
+				'callback'             => static function ( string $email, int $page ) use ( $users ): array {
+					$users->on_profile_update( 4 );
+
+					return array( $email, $page );
+				},
+			),
+		);
+
+		$erasers = $this->privacy()->register_eraser( $woo );
+		$erasers = $users->hold_during_erasure( $first ? $erasers : array_reverse( $erasers, true ) );
+		$before  = clone $this->shop->crm;
+
+		$this->assertCount( 2, $erasers );
+
+		foreach ( $erasers as $key => $eraser ) {
+			$result = call_user_func( $eraser['callback'], 'buyer@example.com', 1 );
+
+			$this->assertSame( 'switchyard-crm' === $key ? 'done' : 1, 'switchyard-crm' === $key ? array_key_last( $result ) : $result[1] );
+		}
+
+		$this->assertEquals( $before, $this->shop->crm );
+		$this->assertArrayNotHasKey( 'switchyard_last_sync', $this->shop->user_meta[4] ?? array() );
+
+		$users->on_profile_update( 4 );
+		$this->assertNotEquals( $before, $this->shop->crm );
+		$this->assertArrayHasKey( 'switchyard_last_sync', $this->shop->user_meta[4] );
+	}
+
 	public function test_the_eraser_runs_before_the_stores_own(): void {
 		$erasers = $this->privacy()->register_eraser( array( 'woocommerce-customer-orders' => array() ) );
 
