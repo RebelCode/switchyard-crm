@@ -357,8 +357,8 @@ final class WooCommerce extends AbstractIntegration implements OrderStore {
 		return $purchase;
 	}
 
-	public function purchase_ids( int $user_id, string $email, string $contact_id ): array {
-		$customer = array_merge( $user_id > 0 ? array( $user_id ) : array(), is_email( $email ) ? array( $email ) : array() );
+	public function purchase_ids( int $user_id, array $emails, string $contact_id ): array {
+		$customer = array_merge( $user_id > 0 ? array( $user_id ) : array(), array_values( array_filter( $emails, 'is_email' ) ) );
 		$queries  = array();
 
 		if ( ! empty( $customer ) ) {

@@ -21,9 +21,10 @@ interface OrderStore {
 	/**
 	 * Orders that match any of these. Empty values are left out.
 	 *
+	 * @param list<string> $emails
 	 * @return list<int>
 	 */
-	public function purchase_ids( int $user_id, string $email, string $contact_id ): array;
+	public function purchase_ids( int $user_id, array $emails, string $contact_id ): array;
 
 	/**
 	 * The tags an order gives by the current settings: all of them, those every

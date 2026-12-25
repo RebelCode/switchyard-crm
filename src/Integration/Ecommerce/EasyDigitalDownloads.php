@@ -30,6 +30,8 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 
 	private const PAID_STATUSES = array( 'publish', 'complete', 'completed', 'partially_refunded', 'edd_subscription' );
 
+	private const REVERSED_STATUSES = array( 'refunded', 'revoked', 'failed', 'abandoned', 'cancelled' );
+
 	private ContactResolver $resolver;
 	private GuestSync $guests;
 	private PurchaseTags $purchases;
@@ -57,6 +59,7 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 
 	public function register_hooks(): void {
 		add_action( 'edd_complete_purchase', array( $this, 'on_complete' ), 20 );
+		add_action( 'edd_update_payment_status', array( $this, 'on_status_changed' ), 20, 3 );
 		add_action( 'edd_post_refund_payment', array( $this, 'on_refund' ), 20 );
 		add_action( self::HOOK_SYNC_PAYMENT, array( $this, 'sync_payment' ) );
 		add_action( self::HOOK_SETTLE_TAGS, array( $this, 'settle_payment_tags' ) );
@@ -106,6 +109,23 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 				 * @param int                $user_id Customer user ID, 0 for a guest.
 				 */
 				do_action( 'switchyard_order_synced', $this->to_order( $payment_id, $email ), $user_id );
+			}
+		);
+	}
+
+	/**
+	 * EDD only completes a payment once, so one that is paid again after it was
+	 * undone gets its tags back here.
+	 */
+	public function on_status_changed( int $payment_id, string $to, string $from ): void {
+		$this->guard(
+			function () use ( $payment_id, $to, $from ): void {
+				$undone   = in_array( $to, self::REVERSED_STATUSES, true );
+				$restored = in_array( $to, self::PAID_STATUSES, true ) && in_array( $from, self::REVERSED_STATUSES, true );
+
+				if ( $undone || $restored ) {
+					$this->queue->dispatch( self::HOOK_SETTLE_TAGS, array( $payment_id ) );
+				}
 			}
 		);
 	}
@@ -191,9 +211,11 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 		$purchase->user_id  = max( 0, (int) edd_get_payment_user_id( $order_id ) );
 		$purchase->email    = (string) edd_get_payment_user_email( $order_id );
 		$purchase->paid     = in_array( $status, self::PAID_STATUSES, true );
-		$purchase->reversed = 'refunded' === $status;
-		$purchase->legacy   = ! is_array( $record ) && ( $purchase->paid || $purchase->reversed );
+		$purchase->reversed = in_array( $status, self::REVERSED_STATUSES, true );
 		$purchase->record   = is_array( $record ) ? $record : array();
+
+		// Earlier versions gave the tags on completion and kept no record of them.
+		$purchase->legacy = ! is_array( $record ) && ! empty( edd_get_payment_completed_date( $order_id ) );
 
 		// Only EDD 3 can refund part of a payment.
 		if ( function_exists( 'edd_get_order_items' ) ) {
@@ -213,14 +235,17 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 		return $purchase;
 	}
 
-	public function purchase_ids( int $user_id, string $email, string $contact_id ): array {
+	public function purchase_ids( int $user_id, array $emails, string $contact_id ): array {
 		// EDD 3's order columns, and the legacy payment meta that holds the same.
 		$matches = array(
 			array( 'user_id', '_edd_payment_user_id', $user_id > 0 ? $user_id : '' ),
-			array( 'email', '_edd_payment_user_email', $email ),
 			array( '', PurchaseTags::META_CONTACT, $contact_id ),
 		);
 		$ids     = array();
+
+		foreach ( $emails as $email ) {
+			$matches[] = array( 'email', '_edd_payment_user_email', $email );
+		}
 
 		foreach ( $matches as list( $column, $meta_key, $value ) ) {
 			if ( '' === $value ) {

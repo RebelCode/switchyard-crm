@@ -66,7 +66,7 @@ final class PurchaseTags {
 	 */
 	public function on_kept_tags_moving( int $user_id, string $contact_id, array $tags ): void {
 		foreach ( $this->stores as $store ) {
-			foreach ( $store->is_available() ? $store->purchase_ids( $user_id, '', '' ) : array() as $id ) {
+			foreach ( $store->is_available() ? $store->purchase_ids( $user_id, array(), '' ) : array() as $id ) {
 				$purchase = $store->purchase( $id );
 
 				if ( null === $purchase || $purchase->reversed ) {
@@ -268,6 +268,8 @@ final class PurchaseTags {
 	 * @return list<Purchase>
 	 */
 	private function others( Purchase $purchase, string $kind, string $holder ): array {
+		$emails = array();
+
 		if ( 'users' === $kind ) {
 			$user_id    = (int) $holder;
 			$contact_id = $this->resolver->cached_id( $user_id ) ?? '';
@@ -276,16 +278,31 @@ final class PurchaseTags {
 			$user_id    = $this->resolver->cached_id( $purchase->user_id ) === $holder
 				? $purchase->user_id
 				: (int) $this->resolver->user_for_contact( $holder );
+
+			// The addresses these contacts were looked up by.
+			if ( $purchase->user_id <= 0 ) {
+				$emails[] = $purchase->email;
+			} elseif ( $purchase->legacy && $user_id <= 0 ) {
+				$emails[] = $this->email_of( $purchase->user_id );
+			}
 		}
 
-		$others = array();
+		// Anyone can put someone else's address on their account, so it only
+		// counts once they have shown it is theirs.
+		if ( '' !== $contact_id && $user_id > 0 && $this->resolver->email_confirmed( $user_id ) ) {
+			$emails[] = $this->email_of( $user_id );
+		}
+
+		$emails   = array_values( array_unique( array_filter( $emails ) ) );
+		$owner_id = $user_id > 0 ? $user_id : $purchase->user_id;
+		$others   = array();
 
 		foreach ( $this->stores as $store ) {
 			if ( ! $store->is_available() ) {
 				continue;
 			}
 
-			foreach ( $store->purchase_ids( $user_id, $this->email_of( $purchase, $user_id, $contact_id ), $contact_id ) as $id ) {
+			foreach ( $store->purchase_ids( $owner_id, $emails, $contact_id ) as $id ) {
 				$other = $store === $purchase->store && $id === $purchase->id ? null : $store->purchase( $id );
 
 				if ( null === $other || $other->reversed ) {
@@ -293,9 +310,11 @@ final class PurchaseTags {
 				}
 
 				$record = $this->record( $other );
+				$theirs = $user_id > 0 && $other->user_id === $user_id;
 
-				// An order that tagged another contact says nothing about this one.
-				if ( $record['tagged'] && $record['contact'] !== $contact_id && ( $user_id <= 0 || $other->user_id !== $user_id ) ) {
+				// An order that tagged another contact says nothing about this one,
+				// and one from another account goes with that account's contact.
+				if ( ! $theirs && ( $record['tagged'] ? $record['contact'] !== $contact_id : $user_id > 0 && $other->user_id > 0 ) ) {
 					continue;
 				}
 
@@ -306,18 +325,10 @@ final class PurchaseTags {
 		return $others;
 	}
 
-	/**
-	 * The address to look for orders that have no record of their contact under.
-	 */
-	private function email_of( Purchase $purchase, int $user_id, string $contact_id ): string {
-		if ( '' === $contact_id ) {
-			return '';
-		}
+	private function email_of( int $user_id ): string {
+		$user = get_userdata( $user_id );
 
-		$user = $user_id > 0 ? $user_id : $purchase->user_id;
-		$user = $user > 0 ? get_userdata( $user ) : false;
-
-		return $user instanceof WP_User ? $user->user_email : $purchase->email;
+		return $user instanceof WP_User ? $user->user_email : '';
 	}
 
 	/**

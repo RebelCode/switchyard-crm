@@ -5,8 +5,10 @@ declare( strict_types=1 );
 namespace Switchyard\Tests\Unit;
 
 use Switchyard\Logger\Logger;
+use Switchyard\Sync\ContactResolver;
 use Switchyard\Tests\Support\Shop;
 use Switchyard\Tests\TestCase;
+use WC_Order;
 
 /**
  * Every tag belongs to the orders that give it, whichever store, status or
@@ -132,6 +134,102 @@ final class PurchaseTagsTest extends TestCase {
 
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	/** @return array<string, array{0: string}> */
+	public function undone_statuses(): array {
+		return array(
+			'revoked'   => array( 'revoked' ),
+			'failed'    => array( 'failed' ),
+			'cancelled' => array( 'cancelled' ),
+			'abandoned' => array( 'abandoned' ),
+		);
+	}
+
+	/**
+	 * @dataProvider undone_statuses
+	 */
+	public function test_an_edd_payment_that_is_undone_loses_its_tags_until_it_is_paid_again( string $status ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
+
+		$this->shop->edd_move( 70, $status );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
+
+		$this->shop->edd_move( 70, 'complete' );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	/**
+	 * @dataProvider undone_statuses
+	 */
+	public function test_an_undone_edd_payment_does_not_keep_the_tags_of_another( string $status ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 1 ) );
+
+		$this->shop->edd_move( 70, $status );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	/**
+	 * @dataProvider undone_statuses
+	 */
+	public function test_an_edd_payment_that_was_never_paid_takes_no_tags_away( string $status ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com', array( '10' ) );
+		$this->shop->user_meta[4]['switchyard_tags'] = array( '10' );
+		$this->shop->edd_checkout( 70, 4, 'buyer@example.com', array( 1 ) );
+
+		$this->shop->edd_move( 70, $status );
+
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	/** @return array<string, array{0: bool, 1: bool}> */
+	public function addresses(): array {
+		return array(
+			'WooCommerce, not confirmed' => array( false, false ),
+			'WooCommerce, confirmed'     => array( false, true ),
+			'EDD, not confirmed'         => array( true, false ),
+			'EDD, confirmed'             => array( true, true ),
+		);
+	}
+
+	/**
+	 * @dataProvider addresses
+	 */
+	public function test_orders_under_an_address_only_count_for_an_account_that_confirmed_it( bool $edd, bool $confirmed ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+
+		// A guest order from before orders kept a record of their contact.
+		if ( $edd ) {
+			$this->shop->edd_buy( 80, 0, 'other@example.com', array( 2 ) );
+			$this->shop->payments[80]['meta'] = array();
+			$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
+		} else {
+			$this->shop->checkout( 80, 0, 'other@example.com', array( 2 ) );
+			$this->shop->move( 80, 'processing', true );
+			WC_Order::$stored[80]->meta = array( '_switchyard_synced' => 1 );
+			$this->buy( 50, 4, 2 );
+		}
+
+		$this->shop->users[4]->user_email = 'other@example.com';
+
+		if ( $confirmed ) {
+			$this->shop->user_meta[4]['switchyard_confirmed_email'] = ContactResolver::email_hash( 'other@example.com' );
+		}
+
+		$edd ? $this->shop->edd_refund( 70 ) : $this->shop->refund( 50 );
+
+		$this->assertSame( $confirmed ? array( '20' ) : array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( $confirmed ? array( '20' ) : array(), $this->shop->contact_tags( 'C4' ) );
 	}
 
 	/**

@@ -56,8 +56,8 @@ filter.
 
 Purchase tags are applied when WooCommerce counts the order as paid, or Easy
 Digital Downloads completes the payment, once per order. With the refund setting
-on, they are removed when a paid order is refunded. In WooCommerce that includes
-orders that are cancelled or fail. A tag stays if the contact had it before the order,
+on, they are removed when a paid order is refunded, cancelled or fails, and when
+an Easy Digital Downloads payment is revoked or abandoned. A tag stays if the contact had it before the order,
 or if another paid order gives it. A partial refund removes only the tags of
 products refunded in full. Refunds go by the tags the order gave at the time, so
 later changes to a product's tags don't affect them, and they reach the contact

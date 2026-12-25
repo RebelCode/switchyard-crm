@@ -39,7 +39,7 @@ final class Shop {
 	/** @var array<string, mixed> Settings of both store integrations. */
 	public array $options = array();
 
-	/** @var array<int, array{status: string, user_id: int, email: string, items: array<int, array{id: int, status: string}>, meta: array<string, mixed>}> EDD payments. */
+	/** @var array<int, array{status: string, user_id: int, email: string, completed: string, items: array<int, array{id: int, status: string}>, meta: array<string, mixed>}> EDD payments. */
 	public array $payments = array();
 
 	/** @var array<string, mixed> */
@@ -164,7 +164,7 @@ final class Shop {
 		Functions\when( 'edd_get_payment_user_id' )->alias( $field( 'user_id' ) );
 		Functions\when( 'edd_get_payment_user_email' )->alias( $field( 'email' ) );
 		Functions\when( 'edd_get_payment_meta_user_info' )->justReturn( array() );
-		Functions\when( 'edd_get_payment_completed_date' )->justReturn( '' );
+		Functions\when( 'edd_get_payment_completed_date' )->alias( $field( 'completed' ) );
 		Functions\when( 'edd_get_payment_amount' )->justReturn( 10 );
 		Functions\when( 'edd_get_payment_currency_code' )->justReturn( 'EUR' );
 		Functions\when( 'edd_get_payment_tax' )->justReturn( 0 );
@@ -314,24 +314,48 @@ final class Shop {
 
 	/** @param list<int> $download_ids */
 	public function edd_buy( int $id, int $user_id, string $email, array $download_ids ): void {
+		$this->edd_checkout( $id, $user_id, $email, $download_ids );
+		$this->edd_move( $id, 'complete' );
+	}
+
+	/** @param list<int> $download_ids */
+	public function edd_checkout( int $id, int $user_id, string $email, array $download_ids ): void {
 		$items = array();
 
 		foreach ( $download_ids as $download_id ) {
 			$items[ $id * 100 + $download_id ] = array(
 				'id'     => $download_id,
-				'status' => 'complete',
+				'status' => 'pending',
 			);
 		}
 
 		$this->payments[ $id ] = array(
-			'status'  => 'complete',
-			'user_id' => $user_id,
-			'email'   => $email,
-			'items'   => $items,
-			'meta'    => array(),
+			'status'    => 'pending',
+			'user_id'   => $user_id,
+			'email'     => $email,
+			'completed' => '',
+			'items'     => $items,
+			'meta'      => array(),
 		);
+	}
 
-		$this->edd->on_complete( $id );
+	/** Like EDD, it only completes a payment once, whatever happens to it later. */
+	public function edd_move( int $id, string $to ): void {
+		$from = $this->payments[ $id ]['status'];
+
+		$this->payments[ $id ]['status'] = $to;
+		$this->edd_status_changed( $id, $to, $from );
+
+		if ( 'complete' === $to && '' === $this->payments[ $id ]['completed'] ) {
+			$this->payments[ $id ]['completed'] = '2026-01-01 00:00:00';
+			$this->edd->on_complete( $id );
+		}
+	}
+
+	private function edd_status_changed( int $id, string $to, string $from ): void {
+		if ( method_exists( $this->edd, 'on_status_changed' ) ) {
+			$this->edd->on_status_changed( $id, $to, $from );
+		}
 	}
 
 	/** Refunds one download, or the whole payment. Like EDD 3, it calls the same hook for both. */
@@ -344,8 +368,11 @@ final class Shop {
 
 		$left = array_filter( $this->payments[ $id ]['items'], static fn ( array $item ): bool => 'refunded' !== $item['status'] );
 
-		$this->payments[ $id ]['status'] = empty( $left ) ? 'refunded' : 'partially_refunded';
+		$from = $this->payments[ $id ]['status'];
+		$to   = empty( $left ) ? 'refunded' : 'partially_refunded';
 
+		$this->payments[ $id ]['status'] = $to;
+		$this->edd_status_changed( $id, $to, $from );
 		$this->edd->on_refund( (object) array( 'ID' => $id ) );
 	}
 
