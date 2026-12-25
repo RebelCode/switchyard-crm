@@ -184,6 +184,33 @@ final class KeptTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->contact_tags( 'N1' ) );
 	}
 
+	public function test_a_refund_that_is_settled_after_the_tags_moved_still_removes_them(): void {
+		$this->buy( true );
+		$this->shop->hold_jobs = true;
+		$this->confirm_new_address();
+		$this->shop->refund( 50 );
+		$this->shop->run_held_jobs();
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C1' ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C2' ) );
+	}
+
+	public function test_a_guest_order_under_a_users_address_does_not_move_them_to_another_contact(): void {
+		$this->shop->linked_user( 4, 'first@example.com' );
+		$this->shop->users[4]->user_email = 'second@example.com';
+		$this->shop->world->users->confirm_email( 4 );
+		$this->shop->checkout( 50, 4, 'second@example.com', array( 2 ) );
+		$this->shop->move( 50, 'processing', true );
+
+		$this->shop->checkout( 51, 0, 'second@example.com', array() );
+		$this->shop->move( 51, 'processing', true );
+		$this->shop->world->tags->load_tags( 4 );
+
+		$this->assertSame( 'C4', $this->shop->world->resolver->cached_id( 4 ) );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+	}
+
 	public function test_buying_again_as_the_new_contact_before_the_next_login(): void {
 		$this->buy( true );
 		$this->shop->hold_jobs = true;

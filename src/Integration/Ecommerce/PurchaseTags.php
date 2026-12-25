@@ -69,7 +69,7 @@ final class PurchaseTags {
 			foreach ( $store->is_available() ? $store->purchase_ids( $user_id, array(), '' ) : array() as $id ) {
 				$purchase = $store->purchase( $id );
 
-				if ( null === $purchase || $purchase->reversed ) {
+				if ( null === $purchase ) {
 					continue;
 				}
 

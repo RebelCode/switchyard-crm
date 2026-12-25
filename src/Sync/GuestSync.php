@@ -73,7 +73,9 @@ final class GuestSync {
 		$user_id = $this->resolver->user_for_email( $email );
 
 		try {
-			$contact_id = $this->resolver->resolve_by_email( $email, $user_id );
+			$contact_id = null !== $user_id && $this->resolver->email_confirmed( $user_id )
+				? $this->resolver->resolve( $user_id )
+				: $this->resolver->resolve_by_email( $email );
 
 			if ( null === $contact_id ) {
 				$email_field = $this->field_map->email_field( $provider );
