@@ -256,7 +256,7 @@ final class Privacy {
 			'Switchyard CRM',
 			wp_kses_post(
 				'<h3>' . __( 'CRM sync', 'switchyard-crm' ) . '</h3><p>'
-				. __( 'When you register, update your profile, submit a connected form or place an order, your name, email address and the other details you provide are sent to our CRM provider so we can contact you and manage your account. The CRM contact ID and the tags assigned to you are stored on this site to control access to content. Sync activity, including error messages that may mention your email address, is logged here for a limited time.', 'switchyard-crm' )
+				. __( 'When you register, update your profile, submit a connected form or place an order, your name, email address and the other details you provide are sent to our CRM provider so we can contact you and manage your account. The CRM contact ID and the tags assigned to you are stored on this site to control access to content. Sync activity, including error messages that may mention your email address, is logged here for a limited time. Once your data has been erased from this site, refunding an earlier order no longer changes your tags at our CRM provider.', 'switchyard-crm' )
 				. '</p>'
 			)
 		);
