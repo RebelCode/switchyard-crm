@@ -47,8 +47,10 @@ version stay linked.
 
 To confirm an address yourself, use Confirm email on the user's profile. Tools
 has the same action for every current user, which suits a site whose users
-registered before the CRM was connected. A site with its own email verification
-can use the `switchyard_user_email_confirmed` filter.
+registered before the CRM was connected. On a network, this confirms the address
+for the current site only, while a link the user followed counts on every site. A
+site with its own email verification can use the `switchyard_user_email_confirmed`
+filter.
 
 ## WooCommerce purchase tags
 

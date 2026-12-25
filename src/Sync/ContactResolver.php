@@ -25,6 +25,11 @@ final class ContactResolver {
 	/** A contact the sync created for a user whose email isn't confirmed, with a hash of the address it was created for. */
 	public const META_PROVISIONAL = 'switchyard_contact_id_provisional';
 
+	/**
+	 * A hash of the address the user has shown to be theirs, which holds on every
+	 * site of a network. An administrator's word only holds on their own site, so
+	 * it is stored under that site's key.
+	 */
 	public const META_CONFIRMED_EMAIL = 'switchyard_confirmed_email';
 
 	/** @var array<string, bool> Addresses the CRM has just said it holds no contact for. */
@@ -129,8 +134,12 @@ final class ContactResolver {
 			return false;
 		}
 
-		$stored    = get_user_meta( $user_id, self::META_CONFIRMED_EMAIL, true );
-		$confirmed = is_string( $stored ) && hash_equals( self::email_hash( $user->user_email ), $stored );
+		$confirmed = false;
+
+		foreach ( array( self::META_CONFIRMED_EMAIL, self::meta_key( self::META_CONFIRMED_EMAIL ) ) as $key ) {
+			$stored    = get_user_meta( $user_id, $key, true );
+			$confirmed = $confirmed || ( is_string( $stored ) && hash_equals( self::email_hash( $user->user_email ), $stored ) );
+		}
 
 		/**
 		 * Filters whether a user's email address counts as confirmed, for sites
@@ -160,7 +169,9 @@ final class ContactResolver {
 			return false;
 		}
 
-		update_user_meta( $user_id, self::META_CONFIRMED_EMAIL, $current );
+		$key = null === $email_hash ? self::META_CONFIRMED_EMAIL : self::meta_key( self::META_CONFIRMED_EMAIL );
+
+		update_user_meta( $user_id, $key, $current );
 
 		return true;
 	}

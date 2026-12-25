@@ -164,7 +164,7 @@ final class Privacy {
 		if ( $user instanceof \WP_User ) {
 			$contact = $this->resolver->cached_id( $user->ID ) ?? $this->resolver->provisional_id( $user->ID );
 
-			foreach ( array( UserSync::META_LAST_SYNC, ContactResolver::META_CONTACT_ID, ContactResolver::META_PROVISIONAL, TagEngine::META_TAGS, TagEngine::META_KEPT ) as $key ) {
+			foreach ( array( UserSync::META_LAST_SYNC, ContactResolver::META_CONTACT_ID, ContactResolver::META_PROVISIONAL, ContactResolver::META_CONFIRMED_EMAIL, TagEngine::META_TAGS, TagEngine::META_KEPT ) as $key ) {
 				$removed = delete_user_meta( $user->ID, ContactResolver::meta_key( $key ) ) || $removed;
 			}
 

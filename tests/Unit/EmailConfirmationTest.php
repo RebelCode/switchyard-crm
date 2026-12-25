@@ -6,6 +6,7 @@ namespace Switchyard\Tests\Unit;
 
 use Brain\Monkey\Functions;
 use Switchyard\Logger\Logger;
+use Switchyard\Sync\ContactResolver;
 use Switchyard\Tests\Support\Shop;
 use Switchyard\Tests\TestCase;
 use Switchyard\Webhook\Listener;
@@ -31,6 +32,40 @@ final class EmailConfirmationTest extends TestCase {
 	private function assert_not_linked(): void {
 		$this->assertNull( $this->shop->world->resolver->cached_id( 4 ) );
 		$this->assertNotContains( '99', $this->shop->user_tags( 4 ) );
+	}
+
+	/** Puts the shop on a network, where each site has its own links and tags. */
+	private function network( int &$blog ): void {
+		Functions\when( 'is_multisite' )->justReturn( true );
+		Functions\when( 'get_current_blog_id' )->alias(
+			static function () use ( &$blog ): int {
+				return $blog;
+			}
+		);
+	}
+
+	public function test_an_administrators_confirmation_stays_on_their_own_site(): void {
+		$blog = 2;
+		$this->network( $blog );
+
+		$this->shop->world->users->confirm_email( 4, ContactResolver::email_hash( 'member@example.com' ) );
+		$this->assertSame( 'C1', $this->shop->world->resolver->resolve( 4 ) );
+
+		$blog = 1;
+
+		$this->assertFalse( $this->shop->world->resolver->email_confirmed( 4 ) );
+		$this->assertNull( $this->shop->world->resolver->resolve( 4 ) );
+		$this->assertSame( array(), $this->shop->world->tags->load_tags( 4 ) );
+	}
+
+	public function test_a_link_the_user_followed_counts_on_every_site(): void {
+		$blog = 2;
+		$this->network( $blog );
+
+		$this->shop->world->users->on_email_link_used( $this->shop->users[4] );
+		$blog = 1;
+
+		$this->assertSame( 'C1', $this->shop->world->resolver->resolve( 4 ) );
 	}
 
 	public function test_registering_and_logging_in_does_not_bring_in_an_existing_contacts_tags(): void {
