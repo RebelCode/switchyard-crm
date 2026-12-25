@@ -17,7 +17,7 @@ use WP_User;
  * take back. When an order is refunded, the tags it answers for go to the other
  * paid orders that give them, and only the rest are removed.
  *
- * @phpstan-type Record array{tagged: bool, legacy: bool, buyer: int, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
+ * @phpstan-type Record array{tagged: bool, buyer: int, user: int, created: string, contact: string, address: string, order: list<string>, items: array<int, list<string>>, contacts: array<array-key, list<string>>, users: array<array-key, list<string>>}
  */
 final class PurchaseTags {
 
@@ -242,7 +242,7 @@ final class PurchaseTags {
 		}
 
 		$record['tagged'] = true;
-		$record['legacy'] = false;
+		$record['user']   = $purchase->user_id;
 		$record['order']  = $lines['order'];
 		$record['items']  = $lines['items'];
 
@@ -263,7 +263,7 @@ final class PurchaseTags {
 		$record = $this->record( $purchase );
 		$given  = $this->tag_ids( $this->given( $purchase ) );
 
-		if ( ! $record['tagged'] || '' === $record['contact'] || isset( $record['users'][ $purchase->user_id ] ) || empty( $given ) ) {
+		if ( ! $record['tagged'] || '' === $record['contact'] || $record['user'] === $purchase->user_id || empty( $given ) ) {
 			return;
 		}
 
@@ -274,6 +274,7 @@ final class PurchaseTags {
 		}
 
 		$record             = $this->record( $store->purchase( $order_id ) ?? $purchase );
+		$record['user']     = $purchase->user_id;
 		$record['contacts'] = $this->merge( $record['contacts'], $record['contact'], $added['contact'] );
 		$record['users']    = $this->merge_user( $purchase, $record['users'], $given, $added['user'] );
 
@@ -599,7 +600,6 @@ final class PurchaseTags {
 			&& ( $purchase->user_id > 0 || null === $this->resolver->user_for_contact( $contact_id ) );
 
 		$record['tagged']   = true;
-		$record['legacy']   = true;
 		$record['contact']  = $contact_id;
 		$record['address']  = $this->address_hash( $purchase, $contact_id );
 		$record['contacts'] = array( $contact_id => $known ? $tags : array() );
@@ -616,8 +616,8 @@ final class PurchaseTags {
 		$record = array_merge(
 			array(
 				'tagged'   => false,
-				'legacy'   => false,
 				'buyer'    => 0,
+				'user'     => 0,
 				'created'  => '',
 				'contact'  => '',
 				'address'  => '',

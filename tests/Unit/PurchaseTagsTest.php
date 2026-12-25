@@ -490,6 +490,21 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
 	}
 
+	public function test_a_payment_made_while_pending_gives_all_its_tags_after_another_one_is_refunded(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->world->users->confirm_email( 4 );
+		$this->shop->edd_set_pending( 4 );
+		$this->shop->edd_buy( 71, 4, 'buyer@example.com', array( 1, 2 ) );
+
+		$this->shop->edd_refund( 70 );
+		$this->shop->edd_verify( 4 );
+		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
 	public function test_a_verified_account_gets_nothing_from_a_refunded_payment(): void {
 		$this->pending_account();
 		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 2 ) );
