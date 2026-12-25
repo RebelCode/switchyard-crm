@@ -386,6 +386,47 @@ final class WooCommerceTagsTest extends TestCase {
 		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
 	}
 
+	public function test_a_partial_refund_goes_by_the_tags_the_product_gave(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1, 2 ) );
+		$this->shop->move( 50, 'completed', true );
+
+		$this->shop->products = array(
+			1 => array( '20' ),
+			2 => array( '99' ),
+		);
+		$this->shop->refund_product( 50, 2 );
+
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+	}
+
+	public function test_a_partial_refund_leaves_a_tag_that_every_order_gives(): void {
+		$this->shop->options['purchase_tags'] = array( '20' );
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1, 2 ) );
+		$this->shop->move( 50, 'completed', true );
+
+		unset( $this->shop->options['purchase_tags'] );
+		$this->shop->refund_product( 50, 2 );
+
+		$this->assertSame( array( '10', '20' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_another_order_only_keeps_the_tags_it_gave(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+
+		foreach ( array( 1, 2 ) as $product_id ) {
+			$this->shop->checkout( 49 + $product_id, 4, 'buyer@example.com', array( $product_id ) );
+			$this->shop->move( 49 + $product_id, 'completed', true );
+		}
+
+		$this->shop->products[2] = array( '10' );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+	}
+
 	/**
 	 * @dataProvider new_buyers
 	 */

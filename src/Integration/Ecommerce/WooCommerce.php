@@ -48,6 +48,9 @@ final class WooCommerce extends AbstractIntegration {
 	/** The contact that was created for this order, when there was none before. */
 	private const META_CREATED = '_switchyard_created_contact';
 
+	/** Which tags each line of the order gave. The product settings can change before a refund. */
+	private const META_GIVEN = '_switchyard_given_tags';
+
 	private const REVERSED_STATUSES = array( 'cancelled', 'refunded', 'failed' );
 
 	private ContactResolver $resolver;
@@ -373,6 +376,7 @@ final class WooCommerce extends AbstractIntegration {
 		}
 
 		$order->update_meta_data( self::META_ADDED, $added );
+		$order->update_meta_data( self::META_GIVEN, $this->tags_by_line( $order, $tags ) );
 		$order->update_meta_data( self::META_TAGGED, time() );
 		$order->save();
 	}
@@ -428,7 +432,8 @@ final class WooCommerce extends AbstractIntegration {
 
 		foreach ( $this->other_paid_orders( $order, $contact_id ) as $holder => $others ) {
 			foreach ( $others as $other ) {
-				$owed              = array_merge( $this->tag_ids( $this->tags_for_order( $other ) ), $this->added_tags( $other )[ $holder ] );
+				$given             = $this->given_tags( $other );
+				$owed              = array_merge( $given['order'], $this->added_tags( $other )[ $holder ], ...array_values( $given['items'] ) );
 				$remove[ $holder ] = array_values( array_diff( $remove[ $holder ], array_diff( $owed, $this->refunded_product_tags( $other ) ) ) );
 			}
 		}
@@ -570,28 +575,56 @@ final class WooCommerce extends AbstractIntegration {
 	 * @return list<string>
 	 */
 	private function refunded_product_tags( WC_Order $order ): array {
+		$given    = $this->given_tags( $order );
 		$refunded = array();
-		$left     = array();
+		$left     = $given['order'];
 
 		foreach ( $order->get_items() as $item ) {
 			$quantity = abs( $order->get_qty_refunded_for_item( $item->get_id() ) );
+			$tags     = $given['items'][ $item->get_id() ] ?? array();
 
 			if ( $quantity > 0 && $quantity >= $item->get_quantity() ) {
-				$refunded[] = $item;
+				$refunded = array_merge( $refunded, $tags );
 			} else {
-				$left[] = $item;
+				$left = array_merge( $left, $tags );
 			}
 		}
 
-		if ( empty( $refunded ) ) {
-			return array();
+		return array_values( array_diff( $refunded, $left ) );
+	}
+
+	/**
+	 * The tags this order gave, as recorded at the time. Orders with no record
+	 * go by the current settings.
+	 *
+	 * @return array{order: list<string>, items: array<int, list<string>>}
+	 */
+	private function given_tags( WC_Order $order ): array {
+		$given = $order->get_meta( self::META_GIVEN );
+
+		return is_array( $given ) ? $given : $this->tags_by_line( $order, $this->tags_for_order( $order ) );
+	}
+
+	/**
+	 * Splits an order's tags into those of each item and those of the order as a
+	 * whole. A tag can be in both.
+	 *
+	 * @param list<string> $tags
+	 * @return array{order: list<string>, items: array<int, list<string>>}
+	 */
+	private function tags_by_line( WC_Order $order, array $tags ): array {
+		$tag_ids = $this->tag_ids( $tags );
+		$items   = array();
+
+		foreach ( $order->get_items() as $item ) {
+			$items[ $item->get_id() ] = array_values( array_intersect( $tag_ids, $this->tag_ids( $this->tags_for_items( array( $item ) ) ) ) );
 		}
 
-		return array_values(
-			array_diff(
-				$this->tag_ids( $this->tags_for_items( $refunded ) ),
-				$this->tag_ids( array_merge( $this->tags_for_items( $left ), $this->option_tags( 'purchase_tags' ) ) )
-			)
+		$from_items = array_diff( array_merge( array(), ...array_values( $items ) ), $this->tag_ids( $this->option_tags( 'purchase_tags' ) ) );
+
+		return array(
+			'order' => array_values( array_diff( $tag_ids, $from_items ) ),
+			'items' => $items,
 		);
 	}
 
