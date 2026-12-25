@@ -32,6 +32,26 @@ Types are coerced on the way out: dates become ISO-8601, checkboxes become
 booleans, multi-selects stay arrays where the CRM supports them. A CRM that
 rejects a malformed date will otherwise fail the whole write.
 
+## Linking users to existing contacts
+
+A user is linked to a contact that was already in the CRM once their email
+address is confirmed. Following a set-password or reset-password link does that,
+and so does a network activation link. Until then the user keeps the tags they
+earn on the site, such as purchase and registration tags.
+
+To confirm an address yourself, use Confirm email on the user's profile. Tools
+has the same action for every current user, which suits a site whose users
+registered before the CRM was connected. A site with its own email verification
+can use the `switchyard_user_email_confirmed` filter.
+
+## WooCommerce purchase tags
+
+Purchase tags are applied when WooCommerce counts the order as paid, once per
+order. With the refund setting on, they are removed when a paid order is
+refunded, cancelled or fails. A tag stays if the contact had it before the order,
+or if another paid order gives it. A partial refund removes only the tags of
+products refunded in full.
+
 ## Staging sites
 
 Turn on staging mode under Sync when you clone a production site. Every outbound

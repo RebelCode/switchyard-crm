@@ -134,7 +134,9 @@ final class IntegrationSettings {
 			esc_html__( 'Refunds', 'switchyard-crm' ),
 			esc_attr( $slug ),
 			checked( ! empty( $stored['remove_tags_on_refund'] ), true, false ),
-			esc_html__( 'Remove the purchase tags when an order is refunded', 'switchyard-crm' )
+			'woocommerce' === $slug
+				? esc_html__( 'Remove the purchase tags when a paid order is refunded, cancelled or fails', 'switchyard-crm' )
+				: esc_html__( 'Remove the purchase tags when an order is refunded', 'switchyard-crm' )
 		);
 
 		if ( 'woocommerce' === $slug && function_exists( 'wc_get_order_statuses' ) ) {

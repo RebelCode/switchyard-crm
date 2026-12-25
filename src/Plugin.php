@@ -360,7 +360,9 @@ final class Plugin {
 				$c->get( TagEngine::class ),
 				$c->get( Queue::class ),
 				$c->get( Features::class ),
-				$c->get( Logger::class )
+				$c->get( Logger::class ),
+				$c->get( ContactResolver::class ),
+				$c->get( GuestSync::class )
 			)
 		);
 
