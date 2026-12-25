@@ -325,16 +325,19 @@ final class PurchaseTags {
 
 				$orphan  = $this->hand_over( $purchase, $kind, $holder, $lost );
 				$removed = $this->remove( $purchase, $kind, $holder, $orphan );
+				$gone    = $holder;
 
-				// The contact was merged or deleted, so the tags can be on another one now.
-				if ( null === $removed ) {
+				// The contact was merged or deleted, so the tags can be on another one
+				// now. That can be gone as well, when the user's link is out of date.
+				for ( $tries = 0; null === $removed && $tries < 2; $tries++ ) {
 					try {
-						$current = $this->current_contact( $purchase, $holder, $record['address'] );
+						$current = $this->current_contact( $purchase, $gone, $record['address'] );
 					} catch ( CrmException $exception ) {
 						return;
 					}
 
-					$removed = null === $current || $this->remove( $purchase, $kind, $current, $this->hand_over( $purchase, $kind, $current, $orphan ) );
+					$removed = null === $current ? true : $this->remove( $purchase, $kind, $current, $this->hand_over( $purchase, $kind, $current, $orphan ) );
+					$gone    = (string) $current;
 				}
 
 				// Left as it is, so the next status change tries again.

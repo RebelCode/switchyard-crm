@@ -1001,6 +1001,20 @@ final class PurchaseTagsTest extends TestCase {
 		}
 	}
 
+	public function test_a_refund_follows_a_contact_that_was_merged_twice(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->world->resolver->confirm_email( 4 );
+		$this->buy( 50, 4, 2 );
+
+		$this->shop->crm->merge_contact( 'C4', 'M1' );
+		$this->shop->world->resolver->store_id( 4, 'M1' );
+		$this->shop->crm->merge_contact( 'M1', 'M2' );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'M2' ) );
+	}
+
 	public function test_a_refund_is_not_settled_while_the_crm_finds_a_contact_it_no_longer_has(): void {
 		$this->shop->edd_buy( 70, 0, 'guest@example.com', array( 1 ) );
 		$this->shop->crm->tags['C9'] = array( '99' );
