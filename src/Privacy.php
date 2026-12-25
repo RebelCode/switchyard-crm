@@ -204,7 +204,8 @@ final class Privacy {
 			}
 		}
 
-		$removed = $this->purchases->erase_personal_data( $user instanceof \WP_User ? $user->ID : 0, $email, $contact ?? '' ) || $removed;
+		$orders  = $this->purchases->erase_personal_data( $user instanceof \WP_User ? $user->ID : 0, $email, $contact ?? '' );
+		$removed = $orders['found'] || $removed;
 
 		$table = LogTable::name();
 		$like  = '%' . $wpdb->esc_like( $email ) . '%';
@@ -242,7 +243,9 @@ final class Privacy {
 		return array(
 			'items_removed'  => $removed || (int) $logs > 0 || (int) $queued > 0,
 			'items_retained' => false,
-			'messages'       => array(),
+			'messages'       => $orders['tagged']
+				? array( __( 'Orders that gave this person tags in your CRM no longer say so. Refunding them later will not remove those tags, so remove them in the CRM by hand.', 'switchyard-crm' ) )
+				: array(),
 			'done'           => true,
 		);
 	}

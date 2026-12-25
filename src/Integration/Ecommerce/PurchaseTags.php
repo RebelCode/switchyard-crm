@@ -125,12 +125,15 @@ final class PurchaseTags {
 	 * Forgets who the orders of a person tagged and with what, but not that they
 	 * did, or the next status change would tag the person again.
 	 *
-	 * @return bool Whether there was anything to forget.
+	 * @return array{found: bool, tagged: bool} Whether there was anything to forget, and tags a refund would have removed.
 	 */
-	public function erase_personal_data( int $user_id, string $email, string $contact_id ): bool {
+	public function erase_personal_data( int $user_id, string $email, string $contact_id ): array {
 		$purchases = $this->recorded( $user_id, $email, $contact_id );
+		$tagged    = false;
 
 		foreach ( $purchases as $purchase ) {
+			$tagged = $tagged || ! empty( $this->given( $purchase ) );
+
 			$purchase->store->save_purchase_meta(
 				$purchase->id,
 				array(
@@ -140,7 +143,10 @@ final class PurchaseTags {
 			);
 		}
 
-		return ! empty( $purchases );
+		return array(
+			'found'  => ! empty( $purchases ),
+			'tagged' => $tagged,
+		);
 	}
 
 	/**

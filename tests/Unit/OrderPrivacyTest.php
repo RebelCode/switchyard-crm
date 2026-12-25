@@ -146,6 +146,51 @@ final class OrderPrivacyTest extends TestCase {
 		$this->assertEquals( $before, $this->shop->crm );
 	}
 
+	/**
+	 * @dataProvider buyers
+	 */
+	public function test_the_eraser_says_when_a_refund_can_no_longer_take_tags_back( int $user_id ): void {
+		if ( $user_id > 0 ) {
+			$this->shop->linked_user( $user_id, 'buyer@example.com' );
+		}
+
+		$this->buy( $user_id );
+
+		$messages = $this->privacy()->erase( 'buyer@example.com' )['messages'];
+
+		$this->assertCount( 1, $messages );
+		$this->assertStringContainsString( 'by hand', $messages[0] );
+		$this->assertStringNotContainsString( 'buyer', $messages[0] );
+		$this->assertSame( array(), $this->privacy()->erase( 'buyer@example.com' )['messages'], 'Already erased.' );
+	}
+
+	/** @return array<string, array{0: string}> */
+	public function orders_without_tags(): array {
+		return array(
+			'no order'           => array( 'none' ),
+			'order without tags' => array( 'untagged' ),
+			'refunded order'     => array( 'refunded' ),
+			'someone else\'s'    => array( 'other' ),
+		);
+	}
+
+	/**
+	 * @dataProvider orders_without_tags
+	 */
+	public function test_the_eraser_says_nothing_when_no_order_gave_tags( string $order ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+
+		if ( 'none' !== $order ) {
+			$this->shop->edd_buy( 70, 'other' === $order ? 0 : 4, 'other' === $order ? 'other@example.com' : 'buyer@example.com', array( 'untagged' === $order ? 2 : 1 ) );
+		}
+
+		if ( 'refunded' === $order ) {
+			$this->shop->edd_refund( 70 );
+		}
+
+		$this->assertSame( array(), $this->privacy()->erase( 'buyer@example.com' )['messages'] );
+	}
+
 	public function test_the_eraser_runs_before_the_stores_own(): void {
 		$erasers = $this->privacy()->register_eraser( array( 'woocommerce-customer-orders' => array() ) );
 
