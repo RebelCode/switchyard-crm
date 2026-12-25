@@ -7,6 +7,7 @@ namespace Switchyard\Tests\Support;
 use Switchyard\Crm\Contracts\Provider;
 use Switchyard\Crm\Contracts\SupportsTags;
 use Switchyard\Crm\Contracts\SupportsWebhooks;
+use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Webhook\Payload;
 use WP_REST_Request;
 
@@ -40,13 +41,23 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 
 	public function connect( array $credentials ): void {}
 
+	public bool $down = false;
+
 	public function get_contact_id( string $email ): ?string {
+		if ( $this->down ) {
+			throw new CrmException( 'Down.' );
+		}
+
 		return $this->contacts[ $email ] ?? null;
 	}
 
 	public function add_contact( array $fields ): string {
 		$id            = 'N' . ( count( $this->added ) + 1 );
 		$this->added[] = array( $id, $fields );
+
+		if ( isset( $fields['email'] ) ) {
+			$this->contacts[ (string) $fields['email'] ] = $id;
+		}
 
 		return $id;
 	}
@@ -68,8 +79,11 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 		);
 	}
 
+	/** @var array<string, string> */
+	public array $available = array( '10' => 'Customer' );
+
 	public function get_available_tags(): array {
-		return array( '10' => 'Customer' );
+		return $this->available;
 	}
 
 	public function get_tags( string $contact_id ): array {
@@ -80,10 +94,17 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 	public array $applied = array();
 
 	public function apply_tags( string $contact_id, array $tag_ids ): void {
+		if ( $this->down ) {
+			throw new CrmException( 'Down.' );
+		}
+
 		$this->applied[ $contact_id ] = $tag_ids;
+		$this->tags[ $contact_id ]    = array_values( array_unique( array_merge( $this->tags[ $contact_id ] ?? array(), $tag_ids ) ) );
 	}
 
-	public function remove_tags( string $contact_id, array $tag_ids ): void {}
+	public function remove_tags( string $contact_id, array $tag_ids ): void {
+		$this->tags[ $contact_id ] = array_values( array_diff( $this->tags[ $contact_id ] ?? array(), $tag_ids ) );
+	}
 
 	public function create_tag( string $label ): string {
 		return '1';

@@ -22,6 +22,8 @@ final class ContactResolver {
 	private Logger $logger;
 	public const META_CONTACT_ID = 'switchyard_contact_id';
 
+	public const META_CONFIRMED_EMAIL = 'switchyard_confirmed_email';
+
 	public function __construct( ProviderRegistry $registry, Logger $logger ) {
 		$this->registry = $registry;
 		$this->logger   = $logger;
@@ -51,7 +53,50 @@ final class ContactResolver {
 	}
 
 	/**
+	 * Whether this user has shown that they own their current email address.
+	 *
+	 * An account is no proof on its own: many sites let visitors pick a password
+	 * at sign-up. Only a hash is kept, and it stops matching when the address
+	 * changes.
+	 */
+	public function email_confirmed( int $user_id ): bool {
+		$user = get_userdata( $user_id );
+
+		if ( ! $user instanceof WP_User || '' === $user->user_email ) {
+			return false;
+		}
+
+		$stored    = get_user_meta( $user_id, self::META_CONFIRMED_EMAIL, true );
+		$confirmed = is_string( $stored ) && hash_equals( self::email_hash( $user->user_email ), $stored );
+
+		/**
+		 * Filters whether a user's email address counts as confirmed, for sites
+		 * that verify addresses some other way.
+		 *
+		 * @param bool   $confirmed Whether the address is confirmed.
+		 * @param int    $user_id   User ID.
+		 * @param string $email     The user's current email address.
+		 */
+		return (bool) apply_filters( 'switchyard_user_email_confirmed', $confirmed, $user_id, $user->user_email );
+	}
+
+	public function confirm_email( int $user_id ): void {
+		$user = get_userdata( $user_id );
+
+		if ( $user instanceof WP_User && '' !== $user->user_email ) {
+			update_user_meta( $user_id, self::META_CONFIRMED_EMAIL, self::email_hash( $user->user_email ) );
+		}
+	}
+
+	private static function email_hash( string $email ): string {
+		return hash( 'sha256', strtolower( $email ) );
+	}
+
+	/**
 	 * Returns the CRM contact ID for a user, looking it up if necessary.
+	 *
+	 * The lookup matches on email, so it only runs for a confirmed address. An
+	 * existing link is kept either way.
 	 */
 	public function resolve( int $user_id, bool $refresh = false ): ?string {
 		if ( ! $refresh ) {
@@ -68,11 +113,32 @@ final class ContactResolver {
 			return null;
 		}
 
+		if ( ! $this->email_confirmed( $user_id ) ) {
+			return $this->cached_id( $user_id );
+		}
+
 		return $this->resolve_by_email( $user->user_email, $user_id );
 	}
 
 	/**
-	 * @param int|null $user_id When given, a successful lookup is cached.
+	 * The contact this user's own tags are written to. While their email is
+	 * unconfirmed it can be a contact they aren't linked to, so never read tags
+	 * or fields from it on their behalf.
+	 */
+	public function writable_contact( int $user_id ): ?string {
+		$contact_id = $this->resolve( $user_id );
+
+		if ( null !== $contact_id || $this->email_confirmed( $user_id ) ) {
+			return $contact_id;
+		}
+
+		$user = get_userdata( $user_id );
+
+		return $user instanceof WP_User && '' !== $user->user_email ? $this->resolve_by_email( $user->user_email ) : null;
+	}
+
+	/**
+	 * @param int|null $user_id When given, a successful lookup is cached, as long as the user's email is confirmed.
 	 */
 	public function resolve_by_email( string $email, ?int $user_id = null ): ?string {
 		$provider = $this->registry->active();
@@ -96,7 +162,7 @@ final class ContactResolver {
 			return null;
 		}
 
-		if ( null !== $contact_id && null !== $user_id ) {
+		if ( null !== $contact_id && null !== $user_id && $this->email_confirmed( $user_id ) ) {
 			$this->store_id( $user_id, $contact_id );
 		}
 

@@ -668,12 +668,14 @@ final class AdminPages {
 			'resync_users'       => __( 'Resync all users to the CRM', 'switchyard-crm' ),
 			'refresh_all_tags'   => __( 'Pull tags for all users from the CRM', 'switchyard-crm' ),
 			'pull_users'         => __( 'Pull mapped fields and tags for all users from the CRM', 'switchyard-crm' ),
+			'confirm_emails'     => __( 'Mark every current user\'s email address as confirmed, so they can be linked to existing contacts', 'switchyard-crm' ),
 		);
 
 		$confirm = array(
 			'resync_users'     => __( 'Queue every user for a push to the CRM?', 'switchyard-crm' ),
 			'refresh_all_tags' => __( 'Queue every user for a tag refresh from the CRM?', 'switchyard-crm' ),
 			'pull_users'       => __( 'Queue every user for a field and tag pull from the CRM?', 'switchyard-crm' ),
+			'confirm_emails'   => __( 'Every current user will get the tags of the contact that has their email address. Only continue if you trust the addresses on your user list. Continue?', 'switchyard-crm' ),
 		);
 
 		echo '<table class="widefat striped"><tbody>';
@@ -975,6 +977,11 @@ final class AdminPages {
 
 			case 'pull_users':
 				$count  = Batch::queue_all( 'switchyard_pull_user' );
+				$notice = 'queued';
+				break;
+
+			case 'confirm_emails':
+				$count  = Batch::queue_all( 'switchyard_confirm_user_email' );
 				$notice = 'queued';
 				break;
 		}

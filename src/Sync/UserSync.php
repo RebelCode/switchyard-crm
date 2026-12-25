@@ -33,6 +33,8 @@ final class UserSync {
 
 	public const HOOK_REGISTER = 'switchyard_register_user';
 
+	public const HOOK_CONFIRM_EMAIL = 'switchyard_confirm_user_email';
+
 	public const META_LAST_SYNC = 'switchyard_last_sync';
 
 	/** @var array<int, bool> */
@@ -54,6 +56,10 @@ final class UserSync {
 		add_action( 'wp_login', array( $this, 'on_login' ), 20, 2 );
 		add_action( 'delete_user', array( $this, 'on_delete' ) );
 
+		// Both follow a link that was sent to the user's address.
+		add_action( 'password_reset', array( $this, 'on_email_link_used' ) );
+		add_action( 'wpmu_activate_user', array( $this, 'on_email_link_used' ) );
+
 		add_action(
 			self::HOOK_PUSH,
 			function ( int $user_id, array $overrides = array() ): void {
@@ -64,6 +70,7 @@ final class UserSync {
 		);
 		add_action( self::HOOK_PULL, array( $this, 'pull' ) );
 		add_action( self::HOOK_REGISTER, array( $this, 'register_user' ) );
+		add_action( self::HOOK_CONFIRM_EMAIL, array( $this, 'confirm_email' ) );
 	}
 
 	public function on_register( int $user_id ): void {
@@ -72,6 +79,25 @@ final class UserSync {
 		}
 
 		$this->queue->dispatch( self::HOOK_REGISTER, array( $user_id ) );
+	}
+
+	/**
+	 * @param mixed $user User object or ID.
+	 */
+	public function on_email_link_used( $user ): void {
+		$this->confirm_email( $user instanceof WP_User ? $user->ID : (int) $user );
+	}
+
+	/**
+	 * Records that the user owns their email address, which lets them be linked
+	 * to a contact that already had it.
+	 */
+	public function confirm_email( int $user_id ): void {
+		$this->resolver->confirm_email( $user_id );
+
+		if ( null === $this->resolver->cached_id( $user_id ) ) {
+			$this->queue->dispatch( 'switchyard_refresh_user_tags', array( $user_id ) );
+		}
 	}
 
 	/**
@@ -188,6 +214,20 @@ final class UserSync {
 		try {
 			$payload    = $this->fields->to_crm( $user_id, $overrides );
 			$contact_id = $this->resolver->resolve( $user_id );
+
+			if ( null === $contact_id && ! $this->resolver->email_confirmed( $user_id ) ) {
+				// Asks the CRM directly so a failed lookup ends the push. Carrying
+				// on would create the contact, and most CRMs answer that with the
+				// existing one.
+				$contact_id = $provider->get_contact_id( $user->user_email );
+
+				if ( null !== $contact_id ) {
+					$this->logger->notice(
+						'A contact with this email already exists, so the user is not linked to it until their email is confirmed.',
+						array( 'user_id' => $user_id )
+					);
+				}
+			}
 
 			if ( null === $contact_id ) {
 				$email_field = $this->fields->email_field( $provider );
@@ -321,6 +361,18 @@ final class UserSync {
 		$existing = get_user_by( 'email', $email );
 
 		if ( $existing instanceof WP_User ) {
+			if ( $this->resolver->cached_id( $existing->ID ) !== $contact_id && ! $this->resolver->email_confirmed( $existing->ID ) ) {
+				$this->logger->notice(
+					'This contact was not linked to the user with the same email, because that email is not confirmed.',
+					array(
+						'contact_id' => $contact_id,
+						'user_id'    => $existing->ID,
+					)
+				);
+
+				return null;
+			}
+
 			$this->resolver->store_id( $existing->ID, $contact_id );
 			$this->fields->to_wordpress( $existing->ID, $data );
 			$this->tags->load_tags( $existing->ID );

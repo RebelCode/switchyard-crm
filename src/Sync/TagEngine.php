@@ -186,15 +186,7 @@ final class TagEngine {
 			return false;
 		}
 
-		if ( $this->settings->is_staging() ) {
-			$this->logger->info(
-				'Staging mode is on, so this tag change was not sent to the CRM.',
-				array(
-					'tags'    => $tags,
-					'user_id' => $user_id,
-				)
-			);
-
+		if ( $this->is_staging( $tags, $user_id ) ) {
 			return false;
 		}
 
@@ -225,7 +217,7 @@ final class TagEngine {
 			return true;
 		}
 
-		$contact_id = $this->resolver->resolve( $user_id );
+		$contact_id = $this->resolver->writable_contact( $user_id );
 
 		if ( null === $contact_id ) {
 			return false;
@@ -255,6 +247,123 @@ final class TagEngine {
 			$applying
 				? array_merge( $current, array_values( $delta ) )
 				: array_values( array_diff( $current, $delta ) )
+		);
+
+		return true;
+	}
+
+	/**
+	 * Applies tags to a contact and reports which ones were new, so undoing it
+	 * later takes back no more than it gave.
+	 *
+	 * The two lists only differ for a user who isn't linked to the contact: the
+	 * contact may already hold a tag that is new to the user.
+	 *
+	 * @param list<string> $tags    Identifiers or labels.
+	 * @param int          $user_id The user the tags are for, 0 for a guest.
+	 * @return array{contact: list<string>, user: list<string>}|null Null when nothing was written.
+	 */
+	public function apply_to_contact( string $contact_id, array $tags, int $user_id = 0 ): ?array {
+		$adapter = $this->adapter();
+
+		if ( null === $adapter || ! $adapter->supported() || $this->is_staging( $tags, $user_id ) ) {
+			return null;
+		}
+
+		$resolved = $adapter->resolve( $tags, true );
+
+		if ( empty( $resolved ) ) {
+			return null;
+		}
+
+		$cached   = $user_id > 0 ? $this->get_tags( $user_id ) : array();
+		$linked   = $user_id > 0 && $this->resolver->cached_id( $user_id ) === $contact_id;
+		$readable = $adapter->can_read_membership();
+
+		try {
+			if ( $readable ) {
+				$held = $adapter->get( $contact_id );
+			} else {
+				// With no way to tell what an unlinked contact holds, claim nothing.
+				$held = $linked ? $cached : $resolved;
+			}
+
+			$new = array_values( array_diff( $resolved, $held ) );
+
+			$adapter->apply( $contact_id, $readable ? $new : $resolved );
+		} catch ( CrmException $e ) {
+			$this->logger->error(
+				'Could not apply tags.',
+				array(
+					'error'   => $e->getMessage(),
+					'tags'    => $resolved,
+					'user_id' => $user_id,
+				)
+			);
+
+			return null;
+		}
+
+		if ( $user_id > 0 ) {
+			$this->set_cache( $user_id, array_merge( $linked ? $held : $cached, $resolved ) );
+		}
+
+		return array(
+			'contact' => $new,
+			'user'    => $linked ? $new : ( $user_id > 0 ? array_values( array_diff( $resolved, $cached ) ) : array() ),
+		);
+	}
+
+	/**
+	 * Reverses apply_to_contact().
+	 *
+	 * @param array{contact: list<string>, user: list<string>} $tags Tag IDs.
+	 */
+	public function remove_from_contact( string $contact_id, array $tags, int $user_id = 0 ): bool {
+		$adapter = $this->adapter();
+
+		if ( null === $adapter || $this->is_staging( $tags['contact'], $user_id ) ) {
+			return false;
+		}
+
+		try {
+			$adapter->remove( $contact_id, $tags['contact'] );
+		} catch ( CrmException $e ) {
+			$this->logger->error(
+				'Could not remove tags.',
+				array(
+					'error'   => $e->getMessage(),
+					'tags'    => $tags['contact'],
+					'user_id' => $user_id,
+				)
+			);
+
+			return false;
+		}
+
+		if ( $user_id > 0 ) {
+			$linked = $this->resolver->cached_id( $user_id ) === $contact_id;
+
+			$this->set_cache( $user_id, array_diff( $this->get_tags( $user_id ), $linked ? $tags['contact'] : $tags['user'] ) );
+		}
+
+		return true;
+	}
+
+	/**
+	 * @param list<string> $tags
+	 */
+	private function is_staging( array $tags, int $user_id ): bool {
+		if ( ! $this->settings->is_staging() ) {
+			return false;
+		}
+
+		$this->logger->info(
+			'Staging mode is on, so this tag change was not sent to the CRM.',
+			array(
+				'tags'    => $tags,
+				'user_id' => $user_id,
+			)
 		);
 
 		return true;

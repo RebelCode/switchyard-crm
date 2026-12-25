@@ -58,6 +58,8 @@ require_once dirname( __DIR__ ) . '/vendor/autoload.php';
 // files autoload because it guards on ABSPATH.
 require_once dirname( __DIR__ ) . '/src/api.php';
 
+require_once __DIR__ . '/Support/woocommerce.php';
+
 if ( ! class_exists( 'WP_Post' ) ) {
 	// phpcs:ignore Generic.Files.OneObjectStructurePerFile
 	class WP_Post {

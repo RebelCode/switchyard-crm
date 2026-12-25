@@ -168,6 +168,8 @@ final class Privacy {
 				$removed = delete_user_meta( $user->ID, ContactResolver::meta_key( $key ) ) || $removed;
 			}
 
+			$removed = delete_user_meta( $user->ID, ContactResolver::META_CONFIRMED_EMAIL ) || $removed;
+
 			foreach ( self::STORE_META as $key ) {
 				$removed = delete_user_meta( $user->ID, $key ) || $removed;
 			}

@@ -31,6 +31,7 @@ return empty.
 | `switchyard_gated_post_types` | Limit which post types are gateable. |
 | `switchyard_filter_query` | Skip query filtering for a specific query. |
 | `switchyard_should_sync_user` | Skip syncing a user. |
+| `switchyard_user_email_confirmed` | Say whether a user has confirmed their email address, if the site verifies addresses its own way. |
 | `switchyard_defer_sync` | Force synchronous sync. |
 | `switchyard_staging_mode` | Block all writes. |
 | `switchyard_http_args` | Alter request arguments. |

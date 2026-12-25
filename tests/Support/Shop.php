@@ -1,0 +1,252 @@
+<?php
+
+declare( strict_types=1 );
+
+namespace Switchyard\Tests\Support;
+
+use Brain\Monkey\Functions;
+use DateTime;
+use Switchyard\Admin\PostMetaBox;
+use Switchyard\Integration\Ecommerce\WooCommerce;
+use Switchyard\Sync\ContactResolver;
+use Switchyard\Sync\GuestSync;
+use Switchyard\Sync\UserSync;
+use WC_Order;
+use WC_Order_Item_Product;
+use WP_User;
+
+/**
+ * A site with users, products and orders, where queued jobs run straight away
+ * unless they are held back.
+ */
+final class Shop {
+
+	public FakeCrm $crm;
+	public World $world;
+	public WooCommerce $store;
+
+	/** @var array<int, WP_User> */
+	public array $users = array();
+
+	/** @var array<int, array<string, mixed>> */
+	public array $user_meta = array();
+
+	/** @var array<int, list<string>> Product ID => purchase tags. */
+	public array $products = array();
+
+	/** @var array<string, mixed> WooCommerce integration settings. */
+	public array $options = array();
+
+	/** @var array<string, mixed> */
+	public array $settings = array( 'async_sync' => false );
+
+	public bool $hold_jobs = false;
+
+	/** @var list<array{0: string, 1: array<mixed>}> */
+	public array $held = array();
+
+	/** @param mixed $logger */
+	public function __construct( $logger ) {
+		$this->crm            = new FakeCrm();
+		$this->crm->available = array(
+			'10' => 'Customer',
+			'20' => 'Course',
+			'99' => 'VIP',
+		);
+
+		WC_Order::$stored = array();
+
+		$this->stub_functions();
+
+		$this->world = new World( $this->crm, $logger );
+		$this->store = new WooCommerce(
+			$this->world->users,
+			$this->world->tags,
+			$this->world->queue,
+			$this->world->features,
+			$logger,
+			$this->world->resolver,
+			$this->world->guests
+		);
+	}
+
+	private function stub_functions(): void {
+		Functions\when( 'get_option' )->alias(
+			function ( string $name, $fallback = false ) {
+				$options = array(
+					'switchyard_settings'                => $this->settings,
+					'switchyard_integration_woocommerce' => $this->options,
+				);
+
+				return $options[ $name ] ?? $fallback;
+			}
+		);
+		Functions\when( 'apply_filters' )->returnArg( 2 );
+		Functions\when( 'do_action' )->alias( fn ( string $hook, ...$args ) => $this->run( $hook, $args ) );
+		Functions\when( 'do_action_ref_array' )->alias(
+			function ( string $hook, array $args ): void {
+				if ( $this->hold_jobs ) {
+					$this->held[] = array( $hook, $args );
+				} else {
+					$this->run( $hook, $args );
+				}
+			}
+		);
+		Functions\when( 'get_userdata' )->alias( fn ( int $id ) => $this->users[ $id ] ?? false );
+		Functions\when( 'get_user_by' )->alias(
+			function ( string $field, string $value ) {
+				foreach ( $this->users as $user ) {
+					if ( 'email' === $field && $user->user_email === $value ) {
+						return $user;
+					}
+				}
+
+				return false;
+			}
+		);
+		Functions\when( 'get_users' )->justReturn( array() );
+		Functions\when( 'get_user_meta' )->alias( fn ( int $id, string $key ) => $this->user_meta[ $id ][ $key ] ?? '' );
+		Functions\when( 'update_user_meta' )->alias(
+			function ( int $id, string $key, $value ): bool {
+				$this->user_meta[ $id ][ $key ] = $value;
+
+				return true;
+			}
+		);
+		Functions\when( 'get_permalink' )->justReturn( false );
+		Functions\when( 'get_post_meta' )->alias(
+			fn ( int $id, string $key ) => PostMetaBox::META_PURCHASE_TAGS === $key ? ( $this->products[ $id ] ?? '' ) : ''
+		);
+		Functions\when( 'wc_get_is_paid_statuses' )->justReturn( array( 'processing', 'completed' ) );
+		Functions\when( 'wc_get_order' )->alias(
+			static fn ( int $id ) => isset( WC_Order::$stored[ $id ] ) ? clone WC_Order::$stored[ $id ] : false
+		);
+		Functions\when( 'wc_get_orders' )->alias(
+			static fn ( array $query ): array => array_values(
+				array_filter(
+					WC_Order::$stored,
+					static fn ( WC_Order $order ): bool => $order->has_status( $query['status'] )
+						&& ! in_array( $order->id, $query['exclude'], true )
+						&& ( in_array( $order->email, $query['customer'], true ) || in_array( $order->user_id, $query['customer'], true ) )
+				)
+			)
+		);
+	}
+
+	/** @param array<mixed> $args */
+	private function run( string $hook, array $args ): void {
+		$jobs = array(
+			UserSync::HOOK_PUSH               => array( $this->world->users, 'push' ),
+			GuestSync::HOOK                   => array( $this->world->guests, 'push' ),
+			'switchyard_settle_order_tags'    => array( $this->store, 'settle_order_tags' ),
+			'switchyard_apply_tags_async'     => array( $this->world->users, 'apply_tags_creating_contact' ),
+			'switchyard_remove_tags_async'    => array( $this->world->tags, 'remove_tags' ),
+			'switchyard_refresh_user_tags'    => array( $this->world->tags, 'load_tags' ),
+		);
+
+		if ( isset( $jobs[ $hook ] ) ) {
+			$jobs[ $hook ]( ...$args );
+		}
+	}
+
+	public function run_held_jobs(): void {
+		$this->hold_jobs = false;
+
+		foreach ( $this->held as $job ) {
+			$this->run( $job[0], $job[1] );
+		}
+
+		$this->held = array();
+	}
+
+	public function user( int $id, string $email ): WP_User {
+		$user             = new WP_User();
+		$user->ID         = $id;
+		$user->user_email = $email;
+
+		$this->users[ $id ] = $user;
+
+		return $user;
+	}
+
+	/**
+	 * A user who was linked to their contact before email confirmation existed.
+	 *
+	 * @param list<string> $tags
+	 */
+	public function linked_user( int $id, string $email, array $tags = array() ): void {
+		$this->user( $id, $email );
+
+		$this->crm->contacts[ $email ] = 'C' . $id;
+		$this->crm->tags[ 'C' . $id ]  = $tags;
+
+		$this->user_meta[ $id ][ ContactResolver::META_CONTACT_ID ] = 'C' . $id;
+		$this->user_meta[ $id ]['switchyard_tags']                  = $tags;
+	}
+
+	/** @param list<int> $product_ids */
+	public function checkout( int $id, int $user_id, string $email, array $product_ids ): void {
+		$order          = new WC_Order();
+		$order->id      = $id;
+		$order->user_id = $user_id;
+		$order->email   = $email;
+
+		foreach ( $product_ids as $product_id ) {
+			$order->items[] = new WC_Order_Item_Product( $id * 100 + $product_id, $product_id );
+		}
+
+		$order->save();
+
+		$this->store->on_order_placed( $id );
+	}
+
+	public function move( int $id, string $status, bool $payment_complete = false ): void {
+		$order         = clone WC_Order::$stored[ $id ];
+		$from          = $order->status;
+		$order->status = $status;
+
+		if ( null === $order->paid && ( $payment_complete || $order->is_paid() ) ) {
+			$order->paid = new DateTime();
+		}
+
+		$order->save();
+
+		$this->store->on_status_changed( $id, $from, $status, $order );
+
+		if ( $payment_complete && method_exists( $this->store, 'on_payment_complete' ) ) {
+			$this->store->on_payment_complete( $id );
+		}
+	}
+
+	public function refund( int $id ): void {
+		$this->move( $id, 'refunded' );
+		$this->store->on_refund( $id, $id + 1000 );
+	}
+
+	public function refund_product( int $id, int $product_id ): void {
+		WC_Order::$stored[ $id ]->refunded[ $id * 100 + $product_id ] = -1;
+
+		$this->store->on_refund( $id, $id + 1000 );
+	}
+
+	/** @return list<string> */
+	public function user_tags( int $user_id ): array {
+		return $this->sorted( $this->user_meta[ $user_id ]['switchyard_tags'] ?? array() );
+	}
+
+	/** @return list<string> */
+	public function contact_tags( string $contact_id ): array {
+		return $this->sorted( $this->crm->tags[ $contact_id ] ?? array() );
+	}
+
+	/**
+	 * @param array<string> $tags
+	 * @return list<string>
+	 */
+	private function sorted( array $tags ): array {
+		$tags = array_map( 'strval', array_values( $tags ) );
+		sort( $tags );
+
+		return $tags;
+	}
+}

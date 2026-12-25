@@ -75,4 +75,4 @@ if ( is_multisite() ) {
 // User meta is shared by every site on a network, so it is cleared once. The
 // per-site keys carry a blog ID suffix on multisite.
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DELETE FROM {$wpdb->usermeta} WHERE meta_key LIKE 'switchyard\_contact\_id%' OR meta_key LIKE 'switchyard\_tags%' OR meta_key LIKE 'switchyard\_last\_sync%' OR meta_key LIKE 'switchyard\_wc\_%' OR meta_key LIKE 'switchyard\_edd\_%'" );
+$wpdb->query( "DELETE FROM {$wpdb->usermeta} WHERE meta_key LIKE 'switchyard\_contact\_id%' OR meta_key LIKE 'switchyard\_tags%' OR meta_key LIKE 'switchyard\_last\_sync%' OR meta_key LIKE 'switchyard\_confirmed\_email%' OR meta_key LIKE 'switchyard\_wc\_%' OR meta_key LIKE 'switchyard\_edd\_%'" );
