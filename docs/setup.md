@@ -54,14 +54,33 @@ filter.
 
 ## Purchase tags
 
-Purchase tags are applied when WooCommerce counts the order as paid, or Easy
-Digital Downloads completes the payment, once per order. With the refund setting
-on, they are removed when a paid order is refunded, cancelled or fails, and when
-an Easy Digital Downloads payment is revoked or abandoned. A tag stays if the contact had it before the order,
-or if another paid order gives it. A partial refund removes only the tags of
-products refunded in full. Refunds go by the tags the order gave at the time, so
-later changes to a product's tags don't affect them, and they reach the contact
-the order tagged even if the customer has changed email since.
+Purchase tags wait for payment. Placing a WooCommerce order syncs the contact,
+and the tags follow when WooCommerce counts the order as paid. Easy Digital
+Downloads orders get theirs when the payment completes. Each order gives its tags
+once.
+
+An Easy Digital Downloads order gives the customer's account its tags, and the
+access that comes with them, straight away when they bought while logged in or
+created the account at checkout. These orders wait until the account's email
+address is confirmed, as described above, and is the one on the order:
+
+- orders placed while logged out
+- orders an administrator added
+- imported orders
+- renewals of any of these
+
+So do the orders of an account that Easy Digital Downloads is still waiting to
+verify. The contact in the CRM is tagged in the meantime.
+
+With the refund setting on, the tags are removed when a paid order is refunded,
+cancelled or fails, and when an Easy Digital Downloads payment is revoked or
+abandoned. The customer loses the access those tags gave on the site as well. A
+tag stays if the contact had it before the order, or if another paid order gives
+it. A partial refund removes only the tags of products refunded in full. Refunds
+go by the tags the order gave at the time, so later changes to a product's tags
+don't affect them, and they reach the contact the order tagged even if the
+customer has changed email since. If that contact was merged into one with
+another email address, the log lists the tags to remove by hand.
 
 Brevo, Klaviyo and MailerLite use lists or groups, and the plugin goes by its own
 records of who is in them. The tag is removed from the user on this site as

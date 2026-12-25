@@ -107,6 +107,9 @@ Every synced WooCommerce or EDD order fires `switchyard_order_synced` with a nor
 * New: webhooks pull mapped fields back onto the user, and a Tools action pulls them for everyone.
 * New: personal-data export and erasure, and privacy policy text.
 * New: log search, level filter, paging and a retention setting.
+* Changed: WooCommerce purchase tags are applied once the order is paid.
+* Changed: an EDD order placed while logged out, added by an administrator or imported gives the customer's account its tags and site access once their email address is confirmed. So do renewals of those orders. An order placed while logged in counts straight away.
+* Changed: with the refund setting on, a refunded, cancelled or failed order takes back the tags it gave and the site access that came with them. A tag stays if the contact had it before or another paid order gives it, and a partial refund only takes back the tags of products refunded in full.
 * Fixed: a term access rule no longer crashes archive pages, and term rules now apply to posts in any taxonomy.
 * Fixed: a webhook can no longer link a user to a different CRM contact.
 * Fixed: on multisite, contact IDs and tags are kept per site.
