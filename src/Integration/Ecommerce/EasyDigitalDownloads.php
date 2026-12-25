@@ -115,15 +115,17 @@ final class EasyDigitalDownloads extends AbstractIntegration implements OrderSto
 
 	/**
 	 * EDD only completes a payment once, so one that is paid again after it was
-	 * undone gets its tags back here.
+	 * undone or on hold gets its tags here.
 	 */
 	public function on_status_changed( int $payment_id, string $to, string $from ): void {
 		$this->guard(
 			function () use ( $payment_id, $to, $from ): void {
-				$undone   = in_array( $to, self::REVERSED_STATUSES, true );
-				$restored = in_array( $to, self::PAID_STATUSES, true ) && in_array( $from, self::REVERSED_STATUSES, true );
+				$undone = in_array( $to, self::REVERSED_STATUSES, true );
+				$repaid = in_array( $to, self::PAID_STATUSES, true )
+					&& ! in_array( $from, self::PAID_STATUSES, true )
+					&& ! empty( edd_get_payment_completed_date( $payment_id ) );
 
-				if ( $undone || $restored ) {
+				if ( $undone || $repaid ) {
 					$this->queue->dispatch( self::HOOK_SETTLE_TAGS, array( $payment_id ) );
 				}
 			}

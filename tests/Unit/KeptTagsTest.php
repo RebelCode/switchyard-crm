@@ -167,6 +167,23 @@ final class KeptTagsTest extends TestCase {
 		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'C2' ) );
 	}
 
+	public function test_a_refund_under_the_new_address_leaves_the_tag_the_first_order_gives(): void {
+		$this->buy( true );
+		$this->shop->checkout( 51, 4, 'second@example.com', array( 2 ) );
+		$this->shop->move( 51, 'processing', true );
+		$this->shop->refund( 51 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+
+		$this->shop->world->users->confirm_email( 4 );
+		$this->shop->world->tags->load_tags( 4 );
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'N1' ) );
+
+		$this->shop->refund( 50 );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array(), $this->shop->contact_tags( 'N1' ) );
+	}
+
 	public function test_buying_again_as_the_new_contact_before_the_next_login(): void {
 		$this->buy( true );
 		$this->shop->hold_jobs = true;

@@ -192,6 +192,31 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
 	}
 
+	public function test_an_edd_payment_put_on_hold_before_it_was_synced_gets_its_tags_later(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->hold_jobs = true;
+		$this->shop->edd_buy( 70, 4, 'buyer@example.com', array( 1 ) );
+		$this->shop->edd_move( 70, 'on_hold' );
+		$this->shop->run_held_jobs();
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+
+		$this->shop->edd_move( 70, 'complete' );
+
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_partial_refund_of_an_order_on_hold_removes_the_products_tags(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->shop->checkout( 50, 4, 'buyer@example.com', array( 1, 2 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->shop->move( 50, 'on-hold' );
+
+		$this->shop->refund_product( 50, 2 );
+
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'C4' ) );
+	}
+
 	/** @return array<string, array{0: bool, 1: bool}> */
 	public function addresses(): array {
 		return array(

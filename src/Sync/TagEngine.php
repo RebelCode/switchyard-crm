@@ -432,9 +432,10 @@ final class TagEngine {
 	/**
 	 * Reverses what apply_to_contact() did to the contact.
 	 *
-	 * @param list<string> $tags Tag IDs.
+	 * @param list<string> $tags    Tag IDs.
+	 * @param int          $user_id The user they were given for, 0 for a guest.
 	 */
-	public function remove_from_contact( string $contact_id, array $tags ): bool {
+	public function remove_from_contact( string $contact_id, array $tags, int $user_id = 0 ): bool {
 		$adapter = $this->adapter();
 
 		if ( null === $adapter || $this->is_staging( $tags, 0 ) ) {
@@ -456,12 +457,21 @@ final class TagEngine {
 			return false;
 		}
 
+		// If the user still has a tag through another order, this contact is no
+		// longer where it was written, and will need it again if they are linked.
+		$kept = $user_id > 0 ? $this->kept_tags( $user_id ) : array();
+		$gone = array_intersect_key( array_intersect( $kept, array( $contact_id ) ), array_flip( $tags ) );
+
+		if ( ! empty( $gone ) ) {
+			update_user_meta( $user_id, ContactResolver::meta_key( self::META_KEPT ), array_fill_keys( array_keys( $gone ), '' ) + $kept );
+		}
+
 		// The cache mirrors a linked user's contact when the CRM can be read.
 		// Otherwise it is the only record of what the user was given.
-		$user_id = $adapter->can_read_membership() ? $this->resolver->user_for_contact( $contact_id ) : null;
+		$linked = $adapter->can_read_membership() ? $this->resolver->user_for_contact( $contact_id ) : null;
 
-		if ( null !== $user_id ) {
-			$this->drop_from_cache( $user_id, $tags );
+		if ( null !== $linked ) {
+			$this->drop_from_cache( $linked, $tags );
 		}
 
 		return true;

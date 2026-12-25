@@ -166,7 +166,7 @@ final class PurchaseTags {
 
 		$purchase = $store->purchase( $order_id );
 
-		if ( null !== $purchase && $remove && ( $purchase->paid || $purchase->reversed ) ) {
+		if ( null !== $purchase && $remove ) {
 			$this->take_back( $purchase );
 		}
 	}
@@ -254,7 +254,7 @@ final class PurchaseTags {
 
 				if ( ! empty( $orphan ) ) {
 					$removed = 'contacts' === $kind
-						? $this->tags->remove_from_contact( $holder, $orphan )
+						? $this->tags->remove_from_contact( $holder, $orphan, $purchase->user_id )
 						: $this->tags->remove_from_user( (int) $holder, $orphan );
 
 					if ( ! $removed ) {
