@@ -296,21 +296,25 @@ final class PurchaseTags {
 			foreach ( $record[ $kind ] as $holder => $owned ) {
 				$holder = (string) $holder;
 				$lost   = array_values( array_diff( $owned, $left ) );
-				$orphan = $this->hand_over( $purchase, $kind, $holder, $lost );
 
-				if ( ! empty( $orphan ) ) {
-					$removed = 'contacts' === $kind
-						? $this->tags->remove_from_contact( $holder, $orphan, $purchase->user_id )
-						: $this->tags->remove_from_user( (int) $holder, $orphan );
-
-					if ( ! $removed ) {
-						return;
-					}
+				if ( empty( $lost ) ) {
+					continue;
 				}
 
-				if ( ! empty( $lost ) ) {
-					$settled[] = array( $kind, $holder, $lost );
+				$orphan  = $this->hand_over( $purchase, $kind, $holder, $lost );
+				$removed = $this->remove( $purchase, $kind, $holder, $orphan );
+				$current = null === $removed ? $this->current_contact( $purchase, $holder ) : null;
+
+				// The contact was merged or deleted, so the tags can be on another one now.
+				if ( null !== $current ) {
+					$removed = $this->remove( $purchase, $kind, $current, $this->hand_over( $purchase, $kind, $current, $orphan ) );
 				}
+
+				if ( false === $removed ) {
+					return;
+				}
+
+				$settled[] = array( $kind, $holder, $lost );
 			}
 		}
 
@@ -330,6 +334,41 @@ final class PurchaseTags {
 		$record['tagged'] = ! $purchase->reversed && $record['tagged'];
 
 		$this->save( $purchase, $record );
+	}
+
+	/**
+	 * @param string       $kind   'contacts' or 'users'.
+	 * @param string       $holder Contact or user ID.
+	 * @param list<string> $tags
+	 * @return bool|null False when it failed, null when the CRM no longer has the contact.
+	 */
+	private function remove( Purchase $purchase, string $kind, string $holder, array $tags ): ?bool {
+		if ( empty( $tags ) ) {
+			return true;
+		}
+
+		return 'contacts' === $kind
+			? $this->tags->remove_from_contact( $holder, $tags, $purchase->user_id )
+			: $this->tags->remove_from_user( (int) $holder, $tags );
+	}
+
+	/**
+	 * The contact the customer has now that the one the order tagged is gone. An
+	 * account's address only counts when it is confirmed or is the order's own.
+	 */
+	private function current_contact( Purchase $purchase, string $gone ): ?string {
+		$user_id = $purchase->user_id;
+		$current = $user_id > 0 ? $this->resolver->resolve( $user_id ) : null;
+
+		if ( $current === $gone ) {
+			$current = $this->resolver->resolve( $user_id, true );
+		}
+
+		if ( null === $current && '' !== $purchase->email && ( $user_id <= 0 || $this->email_of( $user_id ) === $purchase->email ) ) {
+			$current = $this->resolver->resolve_by_email( $purchase->email );
+		}
+
+		return $current === $gone ? null : $current;
 	}
 
 	/**

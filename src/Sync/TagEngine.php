@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Switchyard\Sync;
 
 use Switchyard\Crm\Exception\CrmException;
+use Switchyard\Crm\Exception\NotFoundException;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Logger\Logger;
 use Switchyard\Settings;
@@ -434,27 +435,34 @@ final class TagEngine {
 	 *
 	 * @param list<string> $tags    Tag IDs.
 	 * @param int          $user_id The user they were given for, 0 for a guest.
+	 * @return bool|null False when they couldn't be removed, null when the CRM no longer has the contact.
 	 */
-	public function remove_from_contact( string $contact_id, array $tags, int $user_id = 0 ): bool {
+	public function remove_from_contact( string $contact_id, array $tags, int $user_id = 0 ): ?bool {
 		$adapter = $this->adapter();
 
 		if ( null === $adapter || $this->is_staging( $tags, 0 ) ) {
 			return false;
 		}
 
+		$missing = false;
+
 		try {
 			$adapter->remove( $contact_id, $tags );
 		} catch ( CrmException $e ) {
-			$this->logger->error(
-				'Could not remove tags.',
-				array(
-					'error'      => $e->getMessage(),
-					'tags'       => $tags,
-					'contact_id' => $contact_id,
-				)
-			);
+			$missing = $e instanceof NotFoundException && $this->is_gone( $contact_id );
 
-			return false;
+			if ( ! $missing ) {
+				$this->logger->error(
+					'Could not remove tags.',
+					array(
+						'error'      => $e->getMessage(),
+						'tags'       => $tags,
+						'contact_id' => $contact_id,
+					)
+				);
+
+				return false;
+			}
 		}
 
 		// If the user still has a tag through another order, this contact is no
@@ -474,7 +482,29 @@ final class TagEngine {
 			$this->drop_from_cache( $linked, $tags );
 		}
 
-		return true;
+		return $missing ? null : true;
+	}
+
+	/**
+	 * Tells a missing contact from a missing tag, which some CRMs answer with a
+	 * 404 as well.
+	 */
+	private function is_gone( string $contact_id ): bool {
+		$provider = $this->registry->active();
+
+		if ( null === $provider ) {
+			return false;
+		}
+
+		try {
+			$provider->load_contact( $contact_id );
+		} catch ( NotFoundException $exception ) {
+			return true;
+		} catch ( CrmException $exception ) {
+			return false;
+		}
+
+		return false;
 	}
 
 	/**

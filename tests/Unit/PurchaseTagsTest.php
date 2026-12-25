@@ -458,6 +458,130 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->shop->contact_tags( 'C4' ) );
 	}
 
+	/** User 4's contact is merged into C9, and the CRM tells the site about it or doesn't. */
+	private function merge_contact( bool $webhook ): void {
+		$this->shop->world->users->confirm_email( 4 );
+		$this->shop->crm->tags['C9'] = array( '99' );
+		$this->shop->crm->merge_contact( 'C4', 'C9' );
+
+		if ( $webhook ) {
+			$this->shop->world->resolver->resolve_by_email( 'buyer@example.com', 4 );
+			$this->shop->world->tags->load_tags( 4 );
+			$this->assertSame( array( '20', '99' ), $this->shop->user_tags( 4 ) );
+		}
+	}
+
+	/** @return array<string, array{0: bool}> */
+	public function webhooks(): array {
+		return array(
+			'user already linked to the new contact' => array( true ),
+			'user still linked to the old one'       => array( false ),
+		);
+	}
+
+	/**
+	 * @dataProvider webhooks
+	 */
+	public function test_a_refund_after_the_contact_was_merged_takes_the_tag_from_the_contact_that_is_left( bool $webhook ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->merge_contact( $webhook );
+
+		$this->shop->refund( 50 );
+		$this->assertNotContains( '20', $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C9' ) );
+
+		$this->shop->world->tags->load_tags( 4 );
+		$this->assertSame( array( '99' ), $this->shop->user_tags( 4 ) );
+	}
+
+	/**
+	 * @dataProvider webhooks
+	 */
+	public function test_a_tag_on_a_merged_contact_stays_until_the_last_order_for_it_is_refunded( bool $webhook ): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->buy( 51, 4, 2 );
+		$this->merge_contact( $webhook );
+
+		if ( $webhook ) {
+			$this->buy( 52, 4, 2 );
+			$this->shop->refund( 51 );
+			$this->assertSame( array( '20', '99' ), $this->shop->user_tags( 4 ) );
+		}
+
+		$this->shop->refund( 50 );
+		$this->assertContains( '20', $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20', '99' ), $this->shop->contact_tags( 'C9' ) );
+
+		$this->shop->refund( $webhook ? 52 : 51 );
+		$this->assertNotContains( '20', $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C9' ) );
+	}
+
+	public function test_a_guest_refund_after_the_contact_was_merged_takes_the_tag_from_the_contact_that_is_left(): void {
+		$this->shop->edd_buy( 70, 0, 'guest@example.com', array( 1 ) );
+		$this->shop->crm->tags['C9'] = array( '99' );
+		$this->shop->crm->merge_contact( 'N1', 'C9' );
+
+		$this->shop->edd_refund( 70 );
+
+		$this->assertSame( array( '99' ), $this->shop->contact_tags( 'C9' ) );
+	}
+
+	public function test_a_guest_refund_after_a_merge_leaves_a_tag_their_other_order_gives(): void {
+		$this->shop->edd_buy( 70, 0, 'guest@example.com', array( 1, 2 ) );
+		$this->shop->edd_buy( 71, 0, 'guest@example.com', array( 2 ) );
+		$this->shop->crm->merge_contact( 'N1', 'C9' );
+
+		$this->shop->edd_refund( 70 );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'C9' ) );
+
+		$this->shop->edd_refund( 71 );
+		$this->assertSame( array(), $this->shop->contact_tags( 'C9' ) );
+	}
+
+	public function test_a_refund_after_the_contact_was_deleted_takes_the_tag_from_the_user(): void {
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->shop->crm->gone['C4'] = true;
+		$this->shop->crm->contacts   = array();
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_404_for_a_tag_is_not_taken_for_a_missing_contact(): void {
+		$logger = $this->createMock( Logger::class );
+		$logger->expects( $this->once() )->method( 'error' )->with( 'Could not remove tags.' );
+
+		$this->shop           = new Shop( $logger );
+		$this->shop->options  = array( 'remove_tags_on_refund' => true );
+		$this->shop->products = array( 2 => array( '20' ) );
+		$this->shop->linked_user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->shop->crm->tags_missing = true;
+
+		$this->shop->move( 50, 'refunded' );
+
+		$this->assertSame( array( '20' ), $this->shop->user_tags( 4 ) );
+	}
+
+	public function test_a_refund_after_a_merge_leaves_the_contact_of_an_address_the_user_has_not_confirmed(): void {
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->buy( 50, 4, 2 );
+		$this->shop->crm->contacts['other@example.com'] = 'C9';
+		$this->shop->crm->tags['C9']                    = array( '20' );
+		$this->shop->crm->gone['N1']                    = true;
+		$this->shop->users[4]->user_email               = 'other@example.com';
+
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+		$this->assertSame( array( '20' ), $this->shop->contact_tags( 'C9' ) );
+	}
+
 	public function test_a_refunded_order_does_not_hold_on_to_a_tag_the_crm_could_not_remove(): void {
 		$this->shop->linked_user( 4, 'buyer@example.com' );
 		$this->buy( 50, 4, 2 );
