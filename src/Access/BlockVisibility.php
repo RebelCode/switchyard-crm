@@ -6,7 +6,6 @@ namespace Switchyard\Access;
 
 use Switchyard\Admin\TagPicker;
 use Switchyard\Sync\TagEngine;
-use WP_Post;
 
 /**
  * Per-block visibility: any block can be limited to logged-in users, logged-out
@@ -20,23 +19,13 @@ final class BlockVisibility {
 
 	private TagEngine $tags;
 	private TagPicker $picker;
-
-	/** @var list<array<string, mixed>> Blocks that sit inside a hidden one, while an excerpt is made. */
-	private array $inside_hidden = array();
-
 	public function __construct( TagEngine $tags, TagPicker $picker ) {
 		$this->tags   = $tags;
 		$this->picker = $picker;
 	}
 	public function register_hooks(): void {
 		add_filter( 'render_block', array( $this, 'filter_block' ), 10, 2 );
-
-		// Either side of wp_trim_excerpt(), which renders what is inside a group or
-		// a column without the block itself.
-		add_filter( 'get_the_excerpt', array( $this, 'before_excerpt' ), 9, 2 );
-		add_filter( 'pre_render_block', array( $this, 'skip_inside_hidden' ), 10, 2 );
-		add_filter( 'get_the_excerpt', array( $this, 'after_excerpt' ), 11 );
-
+		add_filter( 'content_pagination', array( $this, 'filter_pages' ) );
 		add_filter( 'register_block_type_args', array( $this, 'register_attributes' ) );
 		add_action( 'enqueue_block_editor_assets', array( $this, 'enqueue_editor' ) );
 	}
@@ -74,55 +63,64 @@ final class BlockVisibility {
 	}
 
 	/**
-	 * @param mixed $excerpt
-	 * @param mixed $post
+	 * Takes hidden blocks out before anything is made from the content. An excerpt
+	 * renders what is inside a group or a column without the block itself, and a
+	 * page break can put the two on different pages.
+	 *
+	 * @param mixed $pages
 	 * @return mixed
 	 */
-	public function before_excerpt( $excerpt, $post = null ) {
-		$post = get_post( $post );
+	public function filter_pages( $pages ) {
+		if ( ! is_array( $pages ) ) {
+			return $pages;
+		}
 
-		$this->inside_hidden = $post instanceof WP_Post && str_contains( $post->post_content, 'switchyardAudience' )
-			? $this->blocks_inside_hidden( parse_blocks( $post->post_content ), false )
-			: array();
+		$content = implode( '<!--nextpage-->', $pages );
 
-		return $excerpt;
-	}
+		if ( ! str_contains( $content, 'switchyardAudience' ) ) {
+			return $pages;
+		}
 
-	/**
-	 * @param mixed $excerpt
-	 * @return mixed
-	 */
-	public function after_excerpt( $excerpt ) {
-		$this->inside_hidden = array();
+		$blocks  = parse_blocks( $content );
+		$visible = $this->visible_blocks( $blocks );
 
-		return $excerpt;
-	}
-
-	/**
-	 * @param mixed                $rendered
-	 * @param array<string, mixed> $block
-	 * @return mixed
-	 */
-	public function skip_inside_hidden( $rendered, array $block ) {
-		return in_array( $block, $this->inside_hidden, true ) ? '' : $rendered;
+		return $visible === $blocks ? $pages : explode( '<!--nextpage-->', serialize_blocks( $visible ) );
 	}
 
 	/**
 	 * @param array<array<string, mixed>> $blocks
 	 * @return list<array<string, mixed>>
 	 */
-	private function blocks_inside_hidden( array $blocks, bool $hidden ): array {
-		$found = array();
+	private function visible_blocks( array $blocks ): array {
+		$visible = array();
 
 		foreach ( $blocks as $block ) {
-			if ( $hidden ) {
-				$found[] = $block;
+			if ( ! $this->is_visible( $block ) ) {
+				continue;
 			}
 
-			$found = array_merge( $found, $this->blocks_inside_hidden( $block['innerBlocks'], $hidden || ! $this->is_visible( $block ) ) );
+			$inner   = array();
+			$content = array();
+			$index   = 0;
+
+			// A null stands for the next inner block.
+			foreach ( $block['innerContent'] as $chunk ) {
+				$kept = null === $chunk ? $this->visible_blocks( array( $block['innerBlocks'][ $index++ ] ) ) : array();
+
+				if ( null !== $chunk || ! empty( $kept ) ) {
+					$content[] = $chunk;
+				}
+
+				$inner = array_merge( $inner, $kept );
+			}
+
+			$block['innerBlocks']  = $inner;
+			$block['innerContent'] = $content;
+
+			$visible[] = $block;
 		}
 
-		return $found;
+		return $visible;
 	}
 
 	/**

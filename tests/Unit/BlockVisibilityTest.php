@@ -11,7 +11,6 @@ use Switchyard\Logger\Logger;
 use Switchyard\Tests\Support\FakeCrm;
 use Switchyard\Tests\Support\World;
 use Switchyard\Tests\TestCase;
-use WP_Post;
 
 final class BlockVisibilityTest extends TestCase {
 
@@ -74,36 +73,30 @@ final class BlockVisibilityTest extends TestCase {
 		$this->assertSame( '', $this->render( array( 'switchyardAudience' => 'tags', 'switchyardTags' => array( '10' ) ) ) );
 	}
 
-	public function test_an_excerpt_leaves_out_what_is_inside_a_hidden_block(): void {
+	public function test_hidden_blocks_are_taken_out_of_the_content_with_all_that_is_inside(): void {
 		$world  = new World( new FakeCrm(), $this->createMock( Logger::class ) );
 		$filter = new BlockVisibility( $world->tags, new TagPicker( $world->tags ) );
-		$block  = static fn ( string $text, array $attrs = array(), array $inner = array() ): array => array(
-			'attrs'       => $attrs,
-			'innerBlocks' => $inner,
-			'innerHTML'   => $text,
+		$block  = static fn ( array $attrs, array $inner, array $content ): array => array(
+			'attrs'        => $attrs,
+			'innerBlocks'  => $inner,
+			'innerContent' => $content,
 		);
-		$secret = $block( 'secret' );
-		$column = $block( '', array(), array( $secret ) );
-		$public = $block( 'public' );
-		$blocks = array( $block( '', array( 'switchyardAudience' => 'logged_in' ), array( $column ) ), $block( '', array(), array( $public ) ) );
-		$post   = new WP_Post();
+		$public = $block( array(), array(), array( 'public<!--nextpage-->' ) );
+		$hidden = $block( array( 'switchyardAudience' => 'logged_in' ), array( $block( array(), array(), array( 'secret' ) ) ), array( '<div>', null, '</div>' ) );
+		$group  = $block( array(), array( $hidden, $public ), array( '<div>', null, ' ', null, '</div>' ) );
+		$pages  = array( 'one switchyardAudience', 'two' );
 
-		$post->post_content = 'switchyardAudience';
+		Functions\when( 'parse_blocks' )->justReturn( array( $hidden, $group ) );
+		Functions\when( 'serialize_blocks' )->alias( 'json_encode' );
 
-		Functions\when( 'get_post' )->returnArg();
-		Functions\when( 'parse_blocks' )->justReturn( $blocks );
-
-		$this->assertSame( '', $filter->before_excerpt( '', $post ) );
-		$this->assertSame( '', $filter->skip_inside_hidden( null, $secret ) );
-		$this->assertSame( '', $filter->skip_inside_hidden( null, $column ) );
-		$this->assertNull( $filter->skip_inside_hidden( null, $public ) );
-
-		$this->assertSame( 'public', $filter->after_excerpt( 'public' ) );
-		$this->assertNull( $filter->skip_inside_hidden( null, $secret ) );
+		$this->assertSame(
+			explode( '<!--nextpage-->', (string) json_encode( array( $block( array(), array( $public ), array( '<div>', ' ', null, '</div>' ) ) ) ) ),
+			$filter->filter_pages( $pages )
+		);
+		$this->assertSame( array( 'no rules' ), $filter->filter_pages( array( 'no rules' ) ) );
 
 		$this->user = 4;
-		$filter->before_excerpt( '', $post );
-		$this->assertNull( $filter->skip_inside_hidden( null, $secret ) );
+		$this->assertSame( $pages, $filter->filter_pages( $pages ) );
 	}
 
 	public function test_the_visibility_attributes_are_registered_on_the_server_for_every_block(): void {
