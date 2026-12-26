@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Switchyard\Sync;
 
+use Switchyard\EmailMatch;
 use Switchyard\Logger\Logger;
 use Switchyard\Settings;
 
@@ -167,10 +168,26 @@ final class Queue {
 	public function withdraw_email( string $email ): int {
 		global $wpdb;
 
-		// As it is stored, inside JSON.
-		$like = '%' . $wpdb->esc_like( trim( (string) wp_json_encode( $email ), '"' ) ) . '%';
+		if ( ! $this->has_table() ) {
+			return 0;
+		}
 
-		return $this->wipe( $wpdb->prepare( 'args LIKE %s OR extended_args LIKE %s', $like, $like ) );
+		$count = 0;
+
+		// Until there are none left, because a job that was running can have queued
+		// another between the search and its own withdrawal.
+		do {
+			$wiped = 0;
+			$jobs  = EmailMatch::rows( $wpdb->prefix . 'actionscheduler_actions', 'action_id', array( 'args', 'extended_args' ), $email );
+
+			foreach ( array_chunk( array_map( 'intval', array_column( $jobs, 'action_id' ) ), 500 ) as $ids ) {
+				$wiped += $this->wipe( 'action_id IN ( ' . implode( ', ', $ids ) . ' )' );
+			}
+
+			$count += $wiped;
+		} while ( $wiped > 0 );
+
+		return $count;
 	}
 
 	/**
@@ -200,6 +217,15 @@ final class Queue {
 		}
 	}
 
+	private function has_table(): bool {
+		global $wpdb;
+
+		$actions = $wpdb->prefix . 'actionscheduler_actions';
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $actions ) ) === $actions;
+	}
+
 	/**
 	 * @param string $where Prepared SQL.
 	 */
@@ -209,11 +235,11 @@ final class Queue {
 		$actions = $wpdb->prefix . 'actionscheduler_actions';
 		$groups  = $wpdb->prefix . 'actionscheduler_groups';
 
-		// phpcs:disable WordPress.DB.PreparedSQL, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $actions ) ) !== $actions ) {
+		if ( ! $this->has_table() ) {
 			return 0;
 		}
 
+		// phpcs:disable WordPress.DB.PreparedSQL, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$set = $wpdb->prepare(
 			"UPDATE {$actions} SET status = CASE WHEN status IN ( 'pending', 'in-progress' ) THEN 'canceled' ELSE status END, args = %s, extended_args = NULL WHERE group_id IN ( SELECT group_id FROM {$groups} WHERE slug = %s )",
 			self::WITHDRAWN,

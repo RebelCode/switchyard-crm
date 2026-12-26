@@ -136,6 +136,10 @@ final class ProvisionalLinkTest extends TestCase {
 				return $query;
 			}
 
+			public function get_results( string $query ): array {
+				return array();
+			}
+
 			public function get_var( string $query ): ?string {
 				return null;
 			}

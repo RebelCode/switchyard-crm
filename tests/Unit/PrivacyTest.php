@@ -65,7 +65,17 @@ final class PrivacyTest extends TestCase {
 			public function get_results( string $query ): array {
 				$this->queries[] = $query;
 
-				return array();
+				return false !== strpos( $query, 'switchyard_log' )
+					? array(
+						(object) array(
+							'id'         => '7',
+							'created_at' => '2026-01-01 00:00:00',
+							'level'      => 'error',
+							'message'    => 'alice@example.com',
+							'context'    => null,
+						),
+					)
+					: array();
 			}
 
 			public function get_var( string $query ): ?string {
@@ -102,15 +112,6 @@ final class PrivacyTest extends TestCase {
 		$this->assertContains( 'switchyard_wc_total_spent', $names );
 	}
 
-	public function test_the_export_also_matches_url_encoded_log_rows(): void {
-		$this->privacy()->export( 'alice@example.com' );
-
-		foreach ( array( 'message', 'context' ) as $column ) {
-			$this->assertStringContainsString( $column . " LIKE '%alice@example.com%'", $GLOBALS['wpdb']->queries[0] );
-			$this->assertStringContainsString( $column . " LIKE '%alice%40example.com%'", $GLOBALS['wpdb']->queries[0] );
-		}
-	}
-
 	public function test_the_eraser_clears_user_meta_and_log_rows(): void {
 		$result = $this->privacy()->erase( 'alice@example.com' );
 
@@ -137,12 +138,5 @@ final class PrivacyTest extends TestCase {
 		$this->assertArrayNotHasKey( 'switchyard_contact_id_2', $this->meta[4] );
 		$this->assertArrayNotHasKey( 'switchyard_tags_2', $this->meta[4] );
 		$this->assertSame( 'C3', $this->meta[4]['switchyard_contact_id_3'], 'Another site erases its own.' );
-	}
-
-	public function test_the_eraser_also_matches_url_encoded_log_rows_and_extended_job_args(): void {
-		$this->privacy()->erase( 'alice@example.com' );
-
-		$this->assertStringContainsString( 'alice%40example.com', implode( "\n", $GLOBALS['wpdb']->queries ) );
-		$this->assertStringContainsString( 'extended_args LIKE', implode( "\n", $GLOBALS['wpdb']->queries ) );
 	}
 }

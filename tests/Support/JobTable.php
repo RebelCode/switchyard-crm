@@ -23,6 +23,7 @@ final class JobTable {
 		$this->db->setAttribute( PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION );
 		$this->db->exec( 'CREATE TABLE wp_actionscheduler_groups ( group_id INTEGER PRIMARY KEY, slug TEXT )' );
 		$this->db->exec( 'CREATE TABLE wp_actionscheduler_actions ( action_id INTEGER PRIMARY KEY, hook TEXT, status TEXT, args TEXT, extended_args TEXT, group_id INTEGER )' );
+		$this->db->exec( 'CREATE TABLE wp_switchyard_log ( id INTEGER PRIMARY KEY, created_at TEXT, level TEXT, message TEXT, context TEXT )' );
 		$this->db->exec( "INSERT INTO wp_actionscheduler_groups VALUES ( 1, 'other-plugin' ), ( 2, 'switchyard' )" );
 
 		Functions\when( 'as_enqueue_async_action' )->alias( array( $this, 'add' ) );
@@ -46,6 +47,15 @@ final class JobTable {
 		);
 
 		return (int) $this->db->lastInsertId();
+	}
+
+	public function add_log( string $message, ?string $context = null ): void {
+		$this->db->prepare( "INSERT INTO wp_switchyard_log ( created_at, level, message, context ) VALUES ( '2026-01-01 00:00:00', 'error', ?, ? )" )->execute( array( $message, $context ) );
+	}
+
+	/** @return list<int> */
+	public function log_ids(): array {
+		return array_map( 'intval', $this->db->query( 'SELECT id FROM wp_switchyard_log ORDER BY id' )->fetchAll( PDO::FETCH_COLUMN ) );
 	}
 
 	/** @return list<array<string, mixed>> */
@@ -101,12 +111,23 @@ final class JobTable {
 		);
 	}
 
-	public function query( string $query ): int {
-		// MySQL's way to delete with a join, and the plugin's own log.
-		if ( str_starts_with( $query, 'DELETE' ) ) {
-			return 0;
+	/** @var callable|null What happens elsewhere, right after the next search for jobs. */
+	public $after_search = null;
+
+	/** @return list<object> */
+	public function get_results( string $query ): array {
+		$rows = $this->db->query( $query )->fetchAll( PDO::FETCH_OBJ );
+
+		if ( null !== $this->after_search && str_contains( $query, 'actionscheduler_actions' ) ) {
+			$callback           = $this->after_search;
+			$this->after_search = null;
+			$callback();
 		}
 
+		return $rows;
+	}
+
+	public function query( string $query ): int {
 		return (int) $this->db->exec( $query );
 	}
 

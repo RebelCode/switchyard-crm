@@ -86,8 +86,6 @@ final class Privacy {
 	 * @return array{data: list<array<string, mixed>>, done: bool}
 	 */
 	public function export( string $email ): array {
-		global $wpdb;
-
 		$data = array();
 		$user = get_user_by( 'email', $email );
 		$id   = null;
@@ -164,15 +162,7 @@ final class Privacy {
 			);
 		}
 
-		$table = LogTable::name();
-		$like  = '%' . $wpdb->esc_like( $email ) . '%';
-		$enc   = '%' . $wpdb->esc_like( rawurlencode( $email ) ) . '%';
-
-		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$logs = $wpdb->get_results( $wpdb->prepare( "SELECT id, created_at, level, message FROM {$table} WHERE message LIKE %s OR context LIKE %s OR message LIKE %s OR context LIKE %s", $like, $like, $enc, $enc ) );
-		// phpcs:enable
-
-		foreach ( is_array( $logs ) ? $logs : array() as $log ) {
+		foreach ( $this->logs( $email ) as $log ) {
 			$data[] = array(
 				'group_id'    => 'switchyard-crm-log',
 				'group_label' => __( 'CRM sync log', 'switchyard-crm' ),
@@ -194,6 +184,13 @@ final class Privacy {
 			'data' => $data,
 			'done' => true,
 		);
+	}
+
+	/**
+	 * @return list<object>
+	 */
+	private function logs( string $email ): array {
+		return EmailMatch::rows( LogTable::name(), 'id', array( 'message', 'context' ), $email );
 	}
 
 	/**
@@ -231,12 +228,12 @@ final class Privacy {
 		$removed = $orders['found'] || $removed;
 
 		$table = LogTable::name();
-		$like  = '%' . $wpdb->esc_like( $email ) . '%';
-		$enc   = '%' . $wpdb->esc_like( rawurlencode( $email ) ) . '%';
+		$logs  = 0;
 
-		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$logs = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE message LIKE %s OR context LIKE %s OR message LIKE %s OR context LIKE %s", $like, $like, $enc, $enc ) );
-		// phpcs:enable
+		foreach ( array_chunk( array_map( 'intval', array_column( $this->logs( $email ), 'id' ) ), 500 ) as $ids ) {
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the table name, and integers.
+			$logs += (int) $wpdb->query( "DELETE FROM {$table} WHERE id IN ( " . implode( ', ', $ids ) . ' )' );
+		}
 
 		/**
 		 * Fires when a person's data is erased, so a site can also remove the
@@ -248,7 +245,7 @@ final class Privacy {
 		do_action( 'switchyard_erased_personal_data', $email, $contact );
 
 		return array(
-			'items_removed'  => $removed || (int) $logs > 0 || $queued > 0,
+			'items_removed'  => $removed || $logs > 0 || $queued > 0,
 			'items_retained' => false,
 			'messages'       => $orders['tagged']
 				? array( __( 'Orders that gave this person tags in your CRM no longer say so. Refunding them later will not remove those tags, so remove them in the CRM by hand.', 'switchyard-crm' ) )
