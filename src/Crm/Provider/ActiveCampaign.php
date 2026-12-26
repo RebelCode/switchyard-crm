@@ -10,6 +10,7 @@ use Switchyard\Crm\Contracts\SupportsLists;
 use Switchyard\Crm\Contracts\SupportsTags;
 use Switchyard\Crm\Contracts\SupportsTracking;
 use Switchyard\Crm\Contracts\SupportsWebhooks;
+use Switchyard\Crm\Contracts\UpdatesByAddress;
 use Switchyard\Crm\Exception\ConnectionException;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\Exception\NotFoundException;
@@ -28,7 +29,8 @@ final class ActiveCampaign extends AbstractProvider implements
 	SupportsTracking,
 	SupportsEvents,
 	SupportsWebhooks,
-	SupportsContactImport {
+	SupportsContactImport,
+	UpdatesByAddress {
 
 	private const PAGE_SIZE = 100;
 
@@ -124,6 +126,16 @@ final class ActiveCampaign extends AbstractProvider implements
 		} catch ( NotFoundException $exception ) {
 			$this->http()->post( '/contact/sync', $body );
 		}
+	}
+
+	public function update_by_address( array $fields ): bool {
+		if ( empty( $fields['email'] ) ) {
+			return false;
+		}
+
+		$this->add_contact( $fields );
+
+		return true;
 	}
 
 	public function load_contact( string $contact_id ): array {

@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Switchyard\Sync;
 
 use Switchyard\Crm\Contracts\ChangesContactIds;
+use Switchyard\Crm\Contracts\UpdatesByAddress;
 use Switchyard\Crm\Exception\ApiException;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\ProviderRegistry;
@@ -83,6 +84,19 @@ final class ContactResolver {
 		$provider = $this->registry->active();
 
 		if ( null === $provider ) {
+			return $contact_id;
+		}
+
+		// Someone else can have confirmed the address this user had before, which
+		// links both to one contact. Each then writes to the contact with their own
+		// address, and the link stays because their tags are on the shared one.
+		if (
+			$provider instanceof UpdatesByAddress
+			&& $rest !== $fields
+			&& null !== $user_id
+			&& null !== $this->user_for_contact( $contact_id, $user_id )
+			&& $provider->update_by_address( $fields )
+		) {
 			return $contact_id;
 		}
 
@@ -379,15 +393,18 @@ final class ContactResolver {
 	/**
 	 * Finds a user by their stored contact ID, for webhook payloads that
 	 * identify the contact but carry a stale or missing email.
+	 *
+	 * @param int|null $other_than A user to leave out.
 	 */
-	public function user_for_contact( string $contact_id ): ?int {
-		// A meta lookup, and deliberately so: this is the webhook fallback for
-		// a contact whose email changed in the CRM, not a per-request path.
+	public function user_for_contact( string $contact_id, ?int $other_than = null ): ?int {
+		// A meta lookup, and deliberately so: this is for webhooks, orders and
+		// pushes, not a per-request path.
 		// phpcs:disable WordPress.DB.SlowDBQuery
 		$users = get_users(
 			array(
 				'meta_key'   => self::meta_key( self::META_CONTACT_ID ),
 				'meta_value' => $contact_id,
+				'exclude'    => null !== $other_than ? array( $other_than ) : array(),
 				'number'     => 1,
 				'fields'     => 'ID',
 			)

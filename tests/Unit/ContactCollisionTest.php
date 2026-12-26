@@ -367,4 +367,114 @@ final class ContactCollisionTest extends TestCase {
 			$this->assertFalse( $this->transients[ 'switchyard_circuit_' . $crm ]['open'] ?? false );
 		}
 	}
+
+	/** @return array<string, array{0: bool}> Whether the first user had confirmed the old address. */
+	public function first_users(): array {
+		return array(
+			'confirmed'                    => array( true ),
+			'linked by an earlier version' => array( false ),
+		);
+	}
+
+	/**
+	 * Ann leaves her address, and Bob registers with it and confirms it, which links
+	 * them both to the same contact.
+	 */
+	private function share( bool $confirmed ): void {
+		$this->connect( 'activecampaign' );
+
+		$world = $this->shop->world;
+
+		$this->contacts['42'] = array( 'email' => self::OLD );
+		$this->tags['42']     = array( '10' );
+
+		$this->shop->user( 4, self::OLD );
+		$this->shop->user_meta[4]['first_name'] = 'Ann';
+		$world->resolver->store_id( 4, '42' );
+
+		if ( $confirmed ) {
+			$world->resolver->confirm_email( 4 );
+		}
+
+		$world->tags->load_tags( 4 );
+		$this->shop->users[4]->user_email = self::NEW;
+
+		$this->shop->user( 5, self::OLD );
+		$this->shop->user_meta[5]['first_name'] = 'Bob';
+		$world->users->confirm_email( 5 );
+		$world->users->push( 5 );
+
+		$this->assertSame( array( '42', '42' ), array( $world->resolver->cached_id( 4 ), $world->resolver->cached_id( 5 ) ) );
+	}
+
+	private function assert_both_have_their_own_contact(): void {
+		$this->assertSame(
+			array(
+				42 => array(
+					'email'     => self::OLD,
+					'firstName' => 'Bob',
+				),
+				43 => array(
+					'email'     => self::NEW,
+					'firstName' => 'Ann',
+				),
+			),
+			$this->contacts
+		);
+	}
+
+	/** @dataProvider first_users */
+	public function test_a_user_does_not_rename_a_contact_that_another_user_is_linked_to( bool $confirmed ): void {
+		$this->share( $confirmed );
+		$world = $this->shop->world;
+
+		$world->users->confirm_email( 4 );
+		$this->assert_both_have_their_own_contact();
+
+		$world->users->push( 5 );
+		$world->users->push( 4 );
+		$this->assert_both_have_their_own_contact();
+
+		// The tags that give access are still where they were.
+		$world->tags->load_tags( 4 );
+		$this->assertSame( '42', $world->resolver->cached_id( 4 ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @dataProvider first_users */
+	public function test_orders_do_not_rename_a_contact_that_another_user_is_linked_to( bool $confirmed ): void {
+		$this->share( $confirmed );
+		$this->tags = array();
+
+		$this->shop->world->resolver->confirm_email( 4 );
+		$this->guest_buys( 1 );
+
+		$this->assertTrue( $this->is_tagged( 1 ) );
+		$this->assertSame( array( 42 => array( '10' ) ), $this->tags );
+		$this->assertSame( self::OLD, $this->contacts['42']['email'] );
+
+		$this->shop->checkout( 2, 4, self::NEW, array( 5 ) );
+		$this->shop->move( 2, 'processing' );
+
+		$this->assertTrue( $this->is_tagged( 2 ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+		$this->assert_both_have_their_own_contact();
+	}
+
+	public function test_a_contact_with_one_user_still_gets_their_new_address(): void {
+		$this->share( true );
+
+		$this->shop->user_meta[5] = array();
+		$this->shop->world->users->confirm_email( 4 );
+
+		$this->assertSame(
+			array(
+				42 => array(
+					'email'     => self::NEW,
+					'firstName' => 'Ann',
+				),
+			),
+			$this->contacts
+		);
+	}
 }

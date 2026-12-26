@@ -123,8 +123,11 @@ final class Shop {
 			}
 		);
 		Functions\when( 'get_users' )->alias(
-			fn ( array $query ): array => array_keys(
-				array_filter( $this->user_meta, static fn ( array $meta ): bool => ( $meta[ $query['meta_key'] ] ?? null ) === $query['meta_value'] )
+			fn ( array $query ): array => array_values(
+				array_diff(
+					array_keys( array_filter( $this->user_meta, static fn ( array $meta ): bool => ( $meta[ $query['meta_key'] ] ?? null ) === $query['meta_value'] ) ),
+					$query['exclude'] ?? array()
+				)
 			)
 		);
 		Functions\when( 'get_user_meta' )->alias( fn ( int $id, string $key ) => $this->user_meta[ $id ][ $key ] ?? '' );
