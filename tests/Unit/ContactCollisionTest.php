@@ -208,7 +208,12 @@ final class ContactCollisionTest extends TestCase {
 		}
 
 		if ( '/v4/subscribers' === $path ) {
-			$id = $this->holder( $query['email_address'] );
+			$id     = $this->holder( $query['email_address'] );
+			$status = $query['status'] ?? 'active';
+
+			if ( null !== $id && ! in_array( $status, array( 'all', $this->contacts[ $id ]['status'] ?? 'active' ), true ) ) {
+				$id = null;
+			}
 
 			return array( 200, array( 'subscribers' => null === $id ? array() : array( array( 'id' => (int) $id ) ) ) );
 		}
@@ -366,6 +371,24 @@ final class ContactCollisionTest extends TestCase {
 			$this->assertTrue( $this->is_tagged( $id ), "Order $id" );
 			$this->assertFalse( $this->transients[ 'switchyard_circuit_' . $crm ]['open'] ?? false );
 		}
+	}
+
+	public function test_a_guest_order_is_tagged_when_the_other_kit_subscriber_has_unsubscribed(): void {
+		list( $own, $other ) = $this->collide( 'kit' );
+
+		$this->contacts[ $other ]['status'] = 'cancelled';
+
+		$this->guest_buys( 1 );
+
+		$this->assertTrue( $this->is_tagged( 1 ) );
+		$this->assertSame( array( $own => array( '10' ) ), array_map( 'array_unique', $this->tags ) );
+		$this->assertSame(
+			array(
+				'email'  => self::NEW,
+				'status' => 'cancelled',
+			),
+			$this->contacts[ $other ]
+		);
 	}
 
 	/** @return array<string, array{0: bool}> Whether the first user had confirmed the old address. */

@@ -62,8 +62,17 @@ final class Kit extends AbstractProvider implements SupportsTags, SupportsWebhoo
 		}
 	}
 
+	/**
+	 * Kit leaves out people who have unsubscribed unless it is asked for everyone.
+	 */
 	public function get_contact_id( string $email ): ?string {
-		$response = $this->http()->get( '/subscribers', array( 'email_address' => $email ) );
+		$response = $this->http()->get(
+			'/subscribers',
+			array(
+				'email_address' => $email,
+				'status'        => 'all',
+			)
+		);
 
 		$id = $response->path( 'subscribers.0.id' );
 
