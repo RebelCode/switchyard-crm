@@ -105,7 +105,7 @@ final class BlockVisibility {
 
 			// A null stands for the next inner block.
 			foreach ( $block['innerContent'] as $chunk ) {
-				$kept = null === $chunk ? $this->visible_blocks( array( $block['innerBlocks'][ $index++ ] ) ) : array();
+				$kept = null === $chunk && isset( $block['innerBlocks'][ $index ] ) ? $this->visible_blocks( array( $block['innerBlocks'][ $index++ ] ) ) : array();
 
 				if ( null !== $chunk || ! empty( $kept ) ) {
 					$content[] = $chunk;

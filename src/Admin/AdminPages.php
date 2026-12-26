@@ -872,7 +872,7 @@ final class AdminPages {
 	 * phpcs:disable WordPress.Security.NonceVerification.Missing
 	 */
 	private function save_integrations(): void {
-		$submitted = isset( $_POST['toggle'] ) && is_array( $_POST['toggle'] )
+		$submitted = isset( $_POST['toggle'] ) && is_array( $_POST['toggle'] ) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- only the keys are used, sanitized below.
 			? array_map( 'array_keys', array_filter( wp_unslash( $_POST['toggle'] ), 'is_array' ) ) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 			: array();
 

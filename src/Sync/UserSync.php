@@ -143,7 +143,7 @@ final class UserSync {
 	 * contact the push just created.
 	 */
 	public function register_user( int $user_id ): void {
-		do_action( self::HOOK_PUSH, $user_id, array() );
+		do_action( self::HOOK_PUSH, $user_id, array() ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- the constant starts with switchyard_.
 
 		/** @var list<string> $register_tags */
 		$register_tags = $this->settings->array( 'register_tags' );

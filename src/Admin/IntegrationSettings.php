@@ -277,9 +277,10 @@ final class IntegrationSettings {
 	}
 
 	/**
-	 * The nonce and capability are checked by AdminPages::handle_save().
+	 * The nonce and capability are checked by AdminPages::handle_save(). Every
+	 * value is unslashed and sanitized where it is used below, or in TagPicker::posted().
 	 *
-	 * phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+	 * phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 	 */
 	public function save(): void {
 		if ( ! empty( $_POST['register_tags_present'] ) ) {
@@ -362,5 +363,5 @@ final class IntegrationSettings {
 		}
 	}
 
-	// phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+	// phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 }

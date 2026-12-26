@@ -96,6 +96,7 @@ final class QueryFilter {
 		$existing = $query->query_vars['post__not_in'] ?? array();
 		$existing = is_array( $existing ) ? $existing : array();
 
+		// phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_post__not_in -- the restricted set is small and cached, see filter_sitemap_query().
 		$query->query_vars['post__not_in'] = array_merge( $existing, $excluded );
 	}
 

@@ -43,7 +43,8 @@ $switchyard_clean_site = static function (): void {
 	foreach ( array( 'wc_orders_meta', 'edd_ordermeta' ) as $table ) {
 		$table = $wpdb->prefix . $table;
 
-		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
+		// The table name is built from the prefix and a fixed list.
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table ) {
 			$wpdb->query( "DELETE FROM {$table} WHERE meta_key LIKE '\_switchyard\_%'" );
 		}
@@ -63,7 +64,8 @@ $switchyard_clean_site = static function (): void {
 
 	// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
 	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $actions ) ) === $actions ) {
-		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
+		// The table names are built from the prefix and fixed names.
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$wpdb->query( "DELETE l FROM {$logs} l INNER JOIN {$actions} a ON a.action_id = l.action_id INNER JOIN {$groups} g ON g.group_id = a.group_id WHERE g.slug = 'switchyard'" );
 		$wpdb->query( "DELETE a FROM {$actions} a INNER JOIN {$groups} g ON g.group_id = a.group_id WHERE g.slug = 'switchyard'" );
 		// phpcs:enable
