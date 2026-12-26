@@ -28,6 +28,9 @@ final class ContactResolver {
 	/** A contact the sync created for a user whose email isn't confirmed, with a hash of the address it was created for. */
 	public const META_PROVISIONAL = 'switchyard_contact_id_provisional';
 
+	/** The contact the sync created for a user and when, for an order that is synced in a later request. */
+	public const META_CREATED = 'switchyard_contact_id_created';
+
 	/**
 	 * A hash of the address the user has shown to be theirs, which holds on every
 	 * site of a network. An administrator's word only holds on their own site, so
@@ -329,20 +332,40 @@ final class ContactResolver {
 	 * Call after adding a contact. It only counts as created when the CRM had
 	 * said there was none, since adding one that exists returns the existing one.
 	 */
-	public function note_created( string $contact_id, string $email ): void {
+	public function note_created( string $contact_id, string $email, int $user_id = 0 ): void {
 		if ( isset( $this->absent[ $email ] ) ) {
 			$this->created[ $contact_id ] = true;
+
+			if ( $user_id > 0 ) {
+				update_user_meta(
+					$user_id,
+					self::meta_key( self::META_CREATED ),
+					array(
+						'id'   => $contact_id,
+						'time' => time(),
+					)
+				);
+			}
 
 			unset( $this->absent[ $email ] );
 		}
 	}
 
 	/**
-	 * Whether this contact was created during this request. Only the first
-	 * caller is told so.
+	 * Whether this contact was created during this request, or for this user in
+	 * the last hour: an account made at checkout is synced before the order is.
+	 * Only the first caller is told so.
 	 */
-	public function claim_created( string $contact_id ): bool {
+	public function claim_created( string $contact_id, int $user_id = 0 ): bool {
 		$created = isset( $this->created[ $contact_id ] );
+		$key     = self::meta_key( self::META_CREATED );
+		$note    = $user_id > 0 ? get_user_meta( $user_id, $key, true ) : null;
+
+		if ( is_array( $note ) && $note['id'] === $contact_id ) {
+			$created = $created || $note['time'] > time() - HOUR_IN_SECONDS;
+
+			delete_user_meta( $user_id, $key );
+		}
 
 		unset( $this->created[ $contact_id ] );
 

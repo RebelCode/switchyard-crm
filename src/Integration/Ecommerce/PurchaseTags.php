@@ -52,9 +52,9 @@ final class PurchaseTags {
 	 * Notes the contact an order was synced to, in case it was created for it.
 	 */
 	public function synced( OrderStore $store, int $order_id, string $contact_id ): void {
-		$purchase = $this->resolver->claim_created( $contact_id ) ? $store->purchase( $order_id ) : null;
+		$purchase = $store->purchase( $order_id );
 
-		if ( null !== $purchase ) {
+		if ( null !== $purchase && $this->resolver->claim_created( $contact_id, $purchase->user_id ) ) {
 			$record            = $this->record( $purchase );
 			$record['created'] = $contact_id;
 

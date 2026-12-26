@@ -321,7 +321,7 @@ final class UserSync {
 
 				$contact_id = $provider->add_contact( $payload );
 
-				$this->resolver->note_created( $contact_id, $user->user_email );
+				$this->resolver->note_created( $contact_id, $user->user_email, $user_id );
 
 				if ( $confirmed ) {
 					$this->resolver->store_id( $user_id, $contact_id );

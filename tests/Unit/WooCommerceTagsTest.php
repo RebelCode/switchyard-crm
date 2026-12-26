@@ -6,7 +6,9 @@ namespace Switchyard\Tests\Unit;
 
 use Brain\Monkey\Functions;
 use DateTime;
+use ReflectionProperty;
 use Switchyard\Logger\Logger;
+use Switchyard\Sync\ContactResolver;
 use Switchyard\Tests\Support\Shop;
 use Switchyard\Tests\TestCase;
 use WC_Order;
@@ -520,6 +522,87 @@ final class WooCommerceTagsTest extends TestCase {
 			'guest'                         => array( 0 ),
 			'user with an unconfirmed email' => array( 4 ),
 		);
+	}
+
+	/**
+	 * @dataProvider sign_ups
+	 *
+	 * @param list<string> $left
+	 */
+	public function test_a_refund_takes_a_contact_made_at_sign_up_off_the_list( bool $edd, bool $mapped, int $minutes, array $left ): void {
+		$this->use_crm( true );
+		$this->shop->user( 4, 'member@example.com' );
+
+		if ( $mapped ) {
+			$this->shop->field_map = array(
+				'user_email' => array(
+					'crm_field' => 'email',
+					'type'      => 'text',
+					'active'    => true,
+				),
+			);
+		}
+
+		$this->shop->world->users->register_user( 4 );
+		$this->next_request();
+
+		if ( $minutes > 1 ) {
+			$this->shop->user_meta[4]['switchyard_contact_id_created']['time'] = time() - 60 * $minutes;
+		}
+
+		if ( $edd ) {
+			$this->shop->edd_checkout( 50, 4, 'member@example.com', array( 1 ) );
+			$this->next_request();
+			$this->shop->edd_move( 50, 'complete' );
+		} else {
+			$this->shop->checkout( 50, 4, 'member@example.com', array( 1 ) );
+			$this->next_request();
+			$this->shop->move( 50, 'processing', true );
+		}
+
+		$this->next_request();
+		$this->assertCount( 1, $this->shop->crm->added );
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'N1' ) );
+		$this->assertSame( array( '10' ), $this->shop->user_tags( 4 ) );
+
+		$edd ? $this->shop->edd_refund( 50 ) : $this->shop->refund( 50 );
+
+		$this->assertSame( $left, $this->shop->contact_tags( 'N1' ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
+	/** @return array<string, array{0: bool, 1: bool, 2: int, 3: list<string>}> */
+	public function sign_ups(): array {
+		return array(
+			'WooCommerce'                     => array( false, false, 1, array() ),
+			'WooCommerce, address mapped'     => array( false, true, 1, array() ),
+			'EDD'                             => array( true, false, 1, array() ),
+			'EDD, address mapped'             => array( true, true, 1, array() ),
+			'signed up well before the order' => array( false, true, 90, array( '10' ) ),
+		);
+	}
+
+	public function test_someone_elses_order_does_not_count_a_contact_made_at_sign_up_as_its_own(): void {
+		$this->use_crm( true );
+		$this->shop->user( 4, 'member@example.com' );
+		$this->shop->world->users->register_user( 4 );
+		$this->next_request();
+		$this->shop->crm->tags['N1'] = array( '10' );
+
+		$this->shop->checkout( 50, 0, 'member@example.com', array( 1 ) );
+		$this->shop->move( 50, 'processing', true );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( array( '10' ), $this->shop->contact_tags( 'N1' ) );
+	}
+
+	/** Forgets what the resolver only knows for the length of a request. */
+	private function next_request(): void {
+		foreach ( array( 'absent', 'created' ) as $name ) {
+			$property = new ReflectionProperty( ContactResolver::class, $name );
+			$property->setAccessible( true );
+			$property->setValue( $this->shop->world->resolver, array() );
+		}
 	}
 
 	public function test_a_refund_leaves_a_linked_users_contact_on_a_list_it_may_have_been_on(): void {
