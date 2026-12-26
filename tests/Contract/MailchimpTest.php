@@ -87,6 +87,26 @@ final class MailchimpTest extends ProviderContractTestCase {
 		$this->assertRequested( '/lists/aud1/members/' . $expected );
 	}
 
+	public function test_a_changed_address_gives_the_member_another_id(): void {
+		$this->install_transport(
+			array( 'PATCH https://us7.api.mailchimp.com/3.0/lists/aud1/members/member-id-1' => array( 'body' => '{"id":"member-id-2"}' ) ) + $this->fixtures()
+		);
+
+		$provider = $this->provider();
+		$this->assertNull( $provider->moved_to( 'member-id-1' ) );
+
+		$provider->update_contact( 'member-id-1', array( 'email_address' => 'new@example.com' ) );
+		$this->assertSame( 'member-id-2', $provider->moved_to( 'member-id-1' ) );
+	}
+
+	public function test_an_update_without_an_address_keeps_the_id(): void {
+		$provider = $this->provider();
+		$provider->update_contact( 'member-id-1', array( 'merge_FNAME' => 'Ada' ) );
+
+		$this->assertSame( array( 'merge_fields' => array( 'FNAME' => 'Ada' ) ), $this->requests[ count( $this->requests ) - 1 ]['body'] );
+		$this->assertNull( $provider->moved_to( 'member-id-1' ) );
+	}
+
 	/**
 	 * Mailchimp addresses member tags by name, so a tag write must send the
 	 * name and a status rather than an ID.

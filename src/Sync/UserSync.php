@@ -339,6 +339,8 @@ final class UserSync {
 
 				$this->update( $provider, $user, $contact_id, $payload );
 
+				$contact_id = $this->resolver->follow( $contact_id, $user_id );
+
 				do_action( 'switchyard_contact_updated', $user_id, $contact_id );
 			}
 

@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Switchyard\Sync;
 
+use Switchyard\Crm\Contracts\ChangesContactIds;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Logger\Logger;
@@ -61,6 +62,27 @@ final class ContactResolver {
 	public function store_id( int $user_id, string $contact_id ): void {
 		delete_user_meta( $user_id, self::meta_key( self::META_PROVISIONAL ) );
 		update_user_meta( $user_id, self::meta_key( self::META_CONTACT_ID ), $contact_id );
+	}
+
+	/**
+	 * Call after updating a contact, which gives it another ID in some CRMs. A
+	 * user who is linked to it stays linked.
+	 *
+	 * @return string The ID the contact has now.
+	 */
+	public function follow( string $contact_id, ?int $user_id ): string {
+		$provider = $this->registry->active();
+		$moved_to = $provider instanceof ChangesContactIds ? $provider->moved_to( $contact_id ) : null;
+
+		if ( null === $moved_to ) {
+			return $contact_id;
+		}
+
+		if ( null !== $user_id && $this->cached_id( $user_id ) === $contact_id ) {
+			$this->store_id( $user_id, $moved_to );
+		}
+
+		return $moved_to;
 	}
 
 	public function forget( int $user_id ): void {
