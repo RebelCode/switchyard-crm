@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Switchyard\Tests\Contract;
 
 use Switchyard\Crm\Contracts\Provider;
+use Switchyard\Crm\Exception\NotFoundException;
 use Switchyard\Crm\Provider\ActiveCampaign;
 
 final class ActiveCampaignTest extends ProviderContractTestCase {
@@ -83,6 +84,67 @@ final class ActiveCampaignTest extends ProviderContractTestCase {
 			$sync['contact']['fieldValues'],
 			'Custom fields must move into fieldValues, not stay at the top level.'
 		);
+	}
+
+	public function test_a_changed_address_updates_the_same_contact(): void {
+		$provider       = $this->provider();
+		$this->requests = array();
+
+		$provider->update_contact(
+			'42',
+			array(
+				'email'     => 'new@example.com',
+				'firstName' => 'Ada',
+			)
+		);
+
+		$this->assertCount( 1, $this->requests );
+		$this->assertSame( 'PUT', $this->requests[0]['method'] );
+		$this->assertSame( 'https://acme.api-us1.com/api/3/contacts/42', $this->requests[0]['url'] );
+		$this->assertSame( 'new@example.com', $this->requests[0]['body']['contact']['email'] );
+	}
+
+	private function delete_the_contact(): void {
+		$missing = array(
+			'status' => 404,
+			'body'   => '{"message":"No Result found for Subscriber with id 42"}',
+		);
+
+		$this->install_transport(
+			array(
+				'PUT https://acme.api-us1.com/api/3/contacts/42' => $missing,
+				'GET https://acme.api-us1.com/api/3/contacts/42' => $missing,
+			) + $this->fixtures()
+		);
+	}
+
+	public function test_updating_a_deleted_contact_with_its_address_creates_it_again(): void {
+		$this->delete_the_contact();
+
+		$this->provider()->update_contact( '42', array( 'email' => 'person@example.com' ) );
+
+		$this->assertRequested( 'POST https://acme.api-us1.com/api/3/contact/sync' );
+	}
+
+	public function test_updating_deleted_contacts_without_an_address_does_not_pause_the_crm(): void {
+		$this->delete_the_contact();
+
+		$provider = $this->provider();
+		$missing  = 0;
+
+		for ( $i = 0; $i < 6; $i++ ) {
+			try {
+				$provider->update_contact( '42', array( 'firstName' => 'Ada' ) );
+			} catch ( NotFoundException $exception ) {
+				++$missing;
+			}
+		}
+
+		$this->assertSame( 6, $missing );
+
+		foreach ( $this->requests as $request ) {
+			$this->assertSame( 'GET', $request['method'] );
+		}
 	}
 
 	public function test_it_reads_tag_ids_rather_than_join_ids(): void {
