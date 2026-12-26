@@ -280,7 +280,10 @@ final class Client {
 			? $path
 			: $this->base_url . '/' . ltrim( $path, '/' );
 
-		return empty( $query ) ? $url : add_query_arg( array_filter( $query, static fn( $v ) => null !== $v ), $url );
+		// add_query_arg() doesn't encode values, and an address can hold any of + % & and #.
+		$query = http_build_query( $query, '', '&', PHP_QUERY_RFC3986 );
+
+		return '' === $query ? $url : $url . ( str_contains( $url, '?' ) ? '&' : '?' ) . $query;
 	}
 
 	/** @param array<string, mixed> $raw */

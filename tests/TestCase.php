@@ -70,8 +70,14 @@ abstract class TestCase extends BaseTestCase {
 				}
 
 				$separator = str_contains( (string) $url, '?' ) ? '&' : '?';
+				$pairs     = array();
 
-				return $url . $separator . http_build_query( $args );
+				// WordPress doesn't encode the values either.
+				foreach ( $args as $key => $value ) {
+					$pairs[] = $key . '=' . $value;
+				}
+
+				return $url . $separator . implode( '&', $pairs );
 			}
 		);
 

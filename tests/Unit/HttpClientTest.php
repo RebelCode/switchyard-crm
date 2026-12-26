@@ -75,6 +75,41 @@ final class HttpClientTest extends TestCase {
 		$this->assertSame( '42', $response->path( 'contact.id' ) );
 	}
 
+	/** @return array<string, array{0: string}> */
+	public function addresses(): array {
+		return array(
+			'plus'                      => array( 'ann+news@example.com' ),
+			'another address, encoded'  => array( 'ann%40example.com#@evil.example' ),
+			'another value for a query' => array( 'x&email=ann%40example.com&y=@evil.example' ),
+		);
+	}
+
+	/** @dataProvider addresses */
+	public function test_a_lookup_asks_for_the_whole_address( string $email ): void {
+		$this->stub_responses( array() );
+
+		$this->client()->get(
+			'/contacts',
+			array(
+				'email'  => $email,
+				'cursor' => null,
+				'status' => 'all',
+			)
+		);
+
+		$this->assertNull( parse_url( $this->requests[0]['url'], PHP_URL_FRAGMENT ) );
+
+		parse_str( (string) parse_url( $this->requests[0]['url'], PHP_URL_QUERY ), $query );
+
+		$this->assertSame(
+			array(
+				'email'  => $email,
+				'status' => 'all',
+			),
+			$query
+		);
+	}
+
 	public function test_it_retries_a_server_error_then_succeeds(): void {
 		$this->stub_responses(
 			array(
