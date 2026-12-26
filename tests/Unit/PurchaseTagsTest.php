@@ -1447,6 +1447,64 @@ final class PurchaseTagsTest extends TestCase {
 		$this->assertSame( array(), $this->refund_after_merge( $edd, $buyer, false, true ) );
 	}
 
+	/** @return array<string, array{0: string, 1: bool}> */
+	public function contacts_after_a_merge(): array {
+		return array(
+			'a new address, given the tag as well' => array( 'moved on', true ),
+			'another contact, without the tag'     => array( 'other', true ),
+			'the merged contact'                   => array( 'merged', false ),
+		);
+	}
+
+	/**
+	 * @dataProvider contacts_after_a_merge
+	 */
+	public function test_a_refund_logs_the_tags_when_the_user_has_a_contact_the_old_one_was_not_merged_into( string $now, bool $left ): void {
+		$logged = 0;
+		$logger = $this->createMock( Logger::class );
+		$logger->method( 'error' )->willReturnCallback(
+			static function () use ( &$logged ): void {
+				++$logged;
+			}
+		);
+
+		$this->shop           = new Shop( $logger );
+		$this->shop->options  = array( 'remove_tags_on_refund' => true );
+		$this->shop->products = array( 2 => array( '20' ) );
+		$this->shop->user( 4, 'buyer@example.com' );
+		$this->shop->crm->contacts['buyer@example.com'] = 'C4';
+		$this->shop->crm->tags                          = array(
+			'C4' => array(),
+			'C5' => array(),
+			'C9' => array( '99' ),
+		);
+		$this->buy( 50, 4, 2 );
+
+		if ( 'moved on' === $now ) {
+			$this->shop->users[4]->user_email = 'new@example.com';
+			$this->shop->world->users->push( 4 );
+		}
+
+		$this->shop->crm->merge_contact( 'C4', 'C9' );
+		unset( $this->shop->crm->contacts['buyer@example.com'] );
+
+		if ( 'moved on' === $now ) {
+			$this->shop->world->users->confirm_email( 4 );
+			$this->assertSame( array( '20' ), $this->shop->contact_tags( 'N1' ) );
+		} else {
+			$this->shop->user_meta[4]['switchyard_contact_id'] = 'merged' === $now ? 'C9' : 'C5';
+		}
+
+		$linked = $this->shop->user_meta[4]['switchyard_contact_id'];
+		$this->assertSame( 0, $logged );
+		$this->shop->refund( 50 );
+
+		$this->assertSame( $left ? 1 : 0, $logged );
+		$this->assertSame( $left ? array( '20', '99' ) : array( '99' ), $this->shop->contact_tags( 'C9' ) );
+		$this->assertNotContains( '20', $this->shop->contact_tags( $linked ) );
+		$this->assertSame( array(), $this->shop->user_tags( 4 ) );
+	}
+
 	public function test_a_404_for_a_tag_is_not_taken_for_a_missing_contact(): void {
 		$logger = $this->createMock( Logger::class );
 		$logger->expects( $this->once() )->method( 'error' )->with( 'Could not remove tags.' );

@@ -373,13 +373,14 @@ final class PurchaseTags {
 						return;
 					}
 
-					if ( null === $current && 'contacts' === $kind ) {
-						$this->report_left_behind( $purchase, $holder, $orphan );
-					}
-
-					$orphan  = null === $current ? array() : $this->hand_over( $purchase, $kind, $current, $orphan );
+					$orphan  = null === $current ? $orphan : $this->hand_over( $purchase, $kind, $current, $orphan );
+					$stray   = null === $current ? $orphan : $this->not_on( $current, $orphan, $record['contacts'][ $current ] ?? array() );
 					$removed = null === $current ? true : $this->remove( $purchase, $kind, $current, $orphan );
 					$gone    = (string) $current;
+
+					if ( $removed && 'contacts' === $kind && ! empty( $stray ) ) {
+						$this->report_left_behind( $purchase, $holder, $stray );
+					}
 				}
 
 				// Left as it is, so the next status change tries again.
@@ -411,6 +412,27 @@ final class PurchaseTags {
 		$record['tagged'] = ! $purchase->reversed && $record['tagged'];
 
 		$this->save( $purchase, $record );
+	}
+
+	/**
+	 * The customer can have a new contact that isn't the one the old was merged into.
+	 *
+	 * @param list<string> $tags
+	 * @param list<string> $own  Tags the order gave that contact itself.
+	 * @return list<string> The tags it can't have from the old one, as far as the CRM can say.
+	 */
+	private function not_on( string $contact_id, array $tags, array $own ): array {
+		$adapter = $this->tags->adapter();
+
+		if ( empty( $tags ) || null === $adapter || ! $adapter->can_read_membership() ) {
+			return array();
+		}
+
+		try {
+			return array_values( array_diff( $tags, array_diff( $adapter->get( $contact_id ), $own ) ) );
+		} catch ( CrmException $exception ) {
+			return array();
+		}
 	}
 
 	/**
