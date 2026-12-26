@@ -4,8 +4,6 @@ declare( strict_types=1 );
 
 namespace Switchyard\Sync;
 
-use Switchyard\Crm\Contracts\Provider;
-use Switchyard\Crm\Exception\ApiException;
 use Switchyard\Crm\Exception\CircuitOpenException;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\Exception\RateLimitException;
@@ -337,9 +335,8 @@ final class UserSync {
 					return $has_fields ? $contact_id : null;
 				}
 
-				$this->update( $provider, $user, $contact_id, $payload );
-
-				$contact_id = $this->resolver->follow( $contact_id, $user_id );
+				$rest       = $this->fields->limit_email( $payload, $user->user_email, false );
+				$contact_id = $this->resolver->update( $contact_id, $payload, $rest, $user->user_email, $user_id );
 
 				do_action( 'switchyard_contact_updated', $user_id, $contact_id );
 			}
@@ -381,38 +378,6 @@ final class UserSync {
 			return null;
 		} finally {
 			unset( $this->in_flight[ $user_id ] );
-		}
-	}
-
-	/**
-	 * While an address waits to be confirmed, an order or a form can create another
-	 * contact with it. Most CRMs then refuse the whole update, so the other fields
-	 * go without it.
-	 *
-	 * @param array<string, mixed> $payload
-	 * @throws ApiException When the CRM refuses the update for another reason.
-	 */
-	private function update( Provider $provider, WP_User $user, string $contact_id, array $payload ): void {
-		try {
-			$provider->update_contact( $contact_id, $payload );
-		} catch ( ApiException $e ) {
-			$rest = $this->fields->limit_email( $payload, $user->user_email, false );
-
-			if ( $rest === $payload || in_array( $this->resolver->lookup( $user->user_email ), array( null, $contact_id ), true ) ) {
-				throw $e;
-			}
-
-			$this->logger->error(
-				'Another contact in the CRM already has the email address of this user, so their own contact keeps its old one. Merge the two in the CRM.',
-				array(
-					'user_id'    => $user->ID,
-					'contact_id' => $contact_id,
-				)
-			);
-
-			if ( ! empty( $rest ) ) {
-				$provider->update_contact( $contact_id, $rest );
-			}
 		}
 	}
 

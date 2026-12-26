@@ -105,9 +105,8 @@ final class GuestSync {
 					$this->resolver->store_id( $user_id, $contact_id );
 				}
 			} elseif ( $update_existing && ! empty( $fields ) ) {
-				$provider->update_contact( $contact_id, $fields );
-
-				$contact_id = $this->resolver->follow( $contact_id, $user_id );
+				$rest       = $this->field_map->limit_email( $fields, $email, false );
+				$contact_id = $this->resolver->update( $contact_id, $fields, $rest, $email, $user_id );
 			}
 		} catch ( CrmException $e ) {
 			$this->logger->error(

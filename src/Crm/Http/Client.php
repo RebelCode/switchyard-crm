@@ -194,8 +194,9 @@ final class Client {
 				continue;
 			}
 
-			// A CRM that says it doesn't have a contact is working.
-			if ( 'GET' !== $method || 404 !== $response->status ) {
+			// A CRM that says it doesn't have a contact is working, and so is one
+			// that says another contact has the address.
+			if ( ! ( 'GET' === $method && 404 === $response->status ) && ! $this->is_duplicate( $response ) ) {
 				$this->record_failure();
 			}
 
@@ -310,6 +311,14 @@ final class Client {
 
 	private function is_retryable( int $status ): bool {
 		return 429 === $status || $status >= 500;
+	}
+
+	/**
+	 * CRMs have no status or code in common for this, only the words.
+	 */
+	private function is_duplicate( Response $response ): bool {
+		return in_array( $response->status, array( 400, 409, 422 ), true )
+			&& 1 === preg_match( '/duplicate|already/i', $response->body );
 	}
 
 	private function retry_delay( Response $response, int $attempt ): int {

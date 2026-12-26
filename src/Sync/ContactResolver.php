@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Switchyard\Sync;
 
 use Switchyard\Crm\Contracts\ChangesContactIds;
+use Switchyard\Crm\Exception\ApiException;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Logger\Logger;
@@ -65,12 +66,56 @@ final class ContactResolver {
 	}
 
 	/**
-	 * Call after updating a contact, which gives it another ID in some CRMs. A
-	 * user who is linked to it stays linked.
+	 * Updates a contact. While an address waits to be confirmed, an order or a form
+	 * can create another contact with it. Most CRMs then refuse the whole update, so
+	 * the other fields go without it.
+	 *
+	 * @param array<string, mixed> $fields Keyed by CRM field identifier.
+	 * @param array<string, mixed> $rest   The same fields without the address.
+	 * @param string               $email  The address in the fields.
+	 *
+	 * @return string The ID the contact has now.
+	 *
+	 * @throws ApiException When the CRM refuses the update for another reason.
+	 * @throws CrmException When the CRM can't answer.
+	 */
+	public function update( string $contact_id, array $fields, array $rest, string $email, ?int $user_id ): string {
+		$provider = $this->registry->active();
+
+		if ( null === $provider ) {
+			return $contact_id;
+		}
+
+		try {
+			$provider->update_contact( $contact_id, $fields );
+		} catch ( ApiException $e ) {
+			if ( $rest === $fields || in_array( $this->lookup( $email ), array( null, $contact_id ), true ) ) {
+				throw $e;
+			}
+
+			$this->logger->error(
+				'Another contact in the CRM already has the email address of this user, so their own contact keeps its old one. Merge the two in the CRM.',
+				array(
+					'user_id'    => $user_id ?? 0,
+					'contact_id' => $contact_id,
+				)
+			);
+
+			if ( ! empty( $rest ) ) {
+				$provider->update_contact( $contact_id, $rest );
+			}
+		}
+
+		return $this->follow( $contact_id, $user_id );
+	}
+
+	/**
+	 * An update gives a contact another ID in some CRMs. A user who is linked to it
+	 * stays linked.
 	 *
 	 * @return string The ID the contact has now.
 	 */
-	public function follow( string $contact_id, ?int $user_id ): string {
+	private function follow( string $contact_id, ?int $user_id ): string {
 		$provider = $this->registry->active();
 		$moved_to = $provider instanceof ChangesContactIds ? $provider->moved_to( $contact_id ) : null;
 

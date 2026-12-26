@@ -15,14 +15,21 @@ final class Subscriber {
 	/** @var array<int, array<string, mixed>> */
 	public static array $rows = array();
 
+	/** @var array<int, list<string>> Subscriber ID => tag IDs. */
+	public static array $attached = array();
+
 	public int $id = 0;
+
+	/** @var list<object> */
+	public array $tags = array();
 
 	/** @var array<string, mixed> */
 	private array $changes = array();
 
 	public static function find( int $id ): ?self {
-		$found     = new self();
-		$found->id = $id;
+		$found       = new self();
+		$found->id   = $id;
+		$found->tags = array_map( static fn ( string $tag ): object => (object) array( 'id' => $tag ), self::$attached[ $id ] ?? array() );
 
 		return isset( self::$rows[ $id ] ) ? $found : null;
 	}
@@ -47,6 +54,11 @@ final class Subscriber {
 		};
 	}
 
+	/** @param list<int> $tags */
+	public function attachTags( array $tags ): void {
+		self::$attached[ $this->id ] = array_merge( self::$attached[ $this->id ] ?? array(), array_map( 'strval', $tags ) );
+	}
+
 	/** @param array<string, mixed> $data */
 	public function fill( array $data ): self {
 		$this->changes = $data;
@@ -64,5 +76,18 @@ final class Subscriber {
 		self::$rows[ $this->id ] = array_merge( self::$rows[ $this->id ], $this->changes );
 
 		return true;
+	}
+}
+
+final class Tag {
+
+	/** @return list<object> */
+	public static function get(): array {
+		return array(
+			(object) array(
+				'id'    => '10',
+				'title' => 'Customer',
+			),
+		);
 	}
 }
