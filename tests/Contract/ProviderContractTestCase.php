@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Switchyard\Tests\Contract;
 
 use Brain\Monkey\Functions;
+use Closure;
 use Switchyard\Crm\Contracts\Provider;
 use Switchyard\Crm\Contracts\SupportsContactImport;
 use Switchyard\Crm\Contracts\SupportsLists;
@@ -71,7 +72,7 @@ abstract class ProviderContractTestCase extends TestCase {
 	}
 
 	/**
-	 * @param array<string, array{status?: int, body: string, headers?: array<string, string>}> $fixtures
+	 * @param array<string, array{status?: int, body: string, headers?: array<string, string>}|Closure> $fixtures A closure gets the request body.
 	 */
 	protected function install_transport( array $fixtures ): void {
 		Functions\when( 'wp_safe_remote_request' )->alias(
@@ -92,6 +93,8 @@ abstract class ProviderContractTestCase extends TestCase {
 
 				foreach ( $fixtures as $pattern => $response ) {
 					if ( str_contains( $signature, $pattern ) ) {
+						$response = $response instanceof Closure ? $response( $body ) : $response;
+
 						return array(
 							'response' => array( 'code' => $response['status'] ?? 200 ),
 							'body'     => $response['body'],

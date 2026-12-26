@@ -76,6 +76,69 @@ final class KitTest extends ProviderContractTestCase {
 		$this->assertRequested( 'DELETE https://api.kit.com/v4/tags/31/subscribers/5501' );
 	}
 
+	/**
+	 * Like Kit, refuses an update without an address.
+	 */
+	private function require_an_address(): void {
+		$this->install_transport(
+			array(
+				'PUT https://api.kit.com/v4/subscribers/5501' => static fn ( array $body ): array => isset( $body['email_address'] )
+					? array( 'body' => '{"subscriber":{"id":5501}}' )
+					: array(
+						'status' => 422,
+						'body'   => '{"errors":["Email address is required"]}',
+					),
+			) + $this->fixtures()
+		);
+	}
+
+	public function test_an_update_without_an_address_sends_the_one_the_subscriber_has(): void {
+		$this->require_an_address();
+
+		$provider = $this->provider();
+
+		for ( $i = 0; $i < 6; $i++ ) {
+			$provider->update_contact( '5501', array( 'first_name' => 'Grace' ) );
+		}
+
+		$this->assertSame(
+			array(
+				'first_name'    => 'Grace',
+				'email_address' => 'person@example.com',
+			),
+			$this->requests[ count( $this->requests ) - 1 ]['body']
+		);
+	}
+
+	public function test_an_update_with_an_address_sends_it_without_loading_the_subscriber(): void {
+		$this->require_an_address();
+
+		$provider       = $this->provider();
+		$this->requests = array();
+
+		$provider->update_contact( '5501', array( 'email_address' => 'new@example.com' ) );
+
+		$this->assertCount( 1, $this->requests );
+		$this->assertSame( array( 'email_address' => 'new@example.com' ), $this->requests[0]['body'] );
+	}
+
+	public function test_updating_missing_subscribers_does_not_pause_the_crm(): void {
+		$this->answer( array( 'https://api.kit.com/v4/subscribers/5501' => 404 ) );
+
+		$provider = $this->provider();
+		$missing  = 0;
+
+		for ( $i = 0; $i < 6; $i++ ) {
+			try {
+				$provider->update_contact( '5501', array( 'first_name' => 'Grace' ) );
+			} catch ( NotFoundException $exception ) {
+				++$missing;
+			}
+		}
+
+		$this->assertSame( 6, $missing );
+	}
+
 	/** @param array<string, int> $statuses Request => status. */
 	private function answer( array $statuses ): void {
 		$fixtures = array();
