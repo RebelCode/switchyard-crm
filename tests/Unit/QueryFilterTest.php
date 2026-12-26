@@ -15,8 +15,10 @@ use Switchyard\Sync\TagEngine;
 use Switchyard\Access\Rules;
 use Switchyard\Settings;
 use Switchyard\Tests\TestCase;
+use WP_Comment;
 use WP_Comment_Query;
 use WP_Query;
+use WP_REST_Response;
 
 final class QueryFilterTest extends TestCase {
 
@@ -142,6 +144,48 @@ final class QueryFilterTest extends TestCase {
 		$filter->exclude_restricted_comments( $query );
 
 		$this->assertSame( array( 3 ), $query->query_vars['post__not_in'] );
+	}
+
+	/**
+	 * @dataProvider restrictions
+	 *
+	 * @param array<string, mixed> $data
+	 */
+	public function test_rest_only_gives_a_comment_to_those_who_can_open_its_post( string $restricted, array $data ): void {
+		$logger   = $this->createMock( Logger::class );
+		$settings = new Settings();
+		$registry = new ProviderRegistry( new Client( $logger ), $settings, $logger );
+		$tags     = new TagEngine( $registry, new ContactResolver( $registry, $logger ), $settings, $logger );
+		$filter   = new QueryFilter( new Rules( $tags ), $settings );
+		$comment  = new WP_Comment();
+
+		$comment->comment_ID      = '8';
+		$comment->comment_post_ID = '3';
+
+		Functions\when( 'get_option' )->justReturn( array() );
+		Functions\when( 'get_post_types' )->justReturn( array() );
+		Functions\when( 'get_current_user_id' )->justReturn( 0 );
+		Functions\when( 'get_post_meta' )->justReturn( $restricted );
+		Functions\when( 'apply_filters' )->returnArg( 2 );
+		Functions\when( 'get_post' )->justReturn( null );
+
+		$response = $filter->filter_rest_comment( new WP_REST_Response( array( 'content' => 'secret' ) ), $comment );
+
+		$this->assertSame( $data, $response->get_data() );
+	}
+
+	/** @return array<string, array{0: string, 1: array<string, mixed>}> */
+	public function restrictions(): array {
+		return array(
+			'restricted' => array(
+				'1',
+				array(
+					'id'                    => 8,
+					'switchyard_restricted' => true,
+				),
+			),
+			'open'       => array( '', array( 'content' => 'secret' ) ),
+		);
 	}
 
 	public function test_the_site_wide_comment_feed_excludes_comments_on_restricted_posts(): void {

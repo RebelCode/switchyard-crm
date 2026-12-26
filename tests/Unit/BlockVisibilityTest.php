@@ -11,6 +11,7 @@ use Switchyard\Logger\Logger;
 use Switchyard\Tests\Support\FakeCrm;
 use Switchyard\Tests\Support\World;
 use Switchyard\Tests\TestCase;
+use WP_Post;
 
 final class BlockVisibilityTest extends TestCase {
 
@@ -71,6 +72,38 @@ final class BlockVisibilityTest extends TestCase {
 
 	public function test_tag_blocks_are_hidden_from_visitors(): void {
 		$this->assertSame( '', $this->render( array( 'switchyardAudience' => 'tags', 'switchyardTags' => array( '10' ) ) ) );
+	}
+
+	public function test_an_excerpt_leaves_out_what_is_inside_a_hidden_block(): void {
+		$world  = new World( new FakeCrm(), $this->createMock( Logger::class ) );
+		$filter = new BlockVisibility( $world->tags, new TagPicker( $world->tags ) );
+		$block  = static fn ( string $text, array $attrs = array(), array $inner = array() ): array => array(
+			'attrs'       => $attrs,
+			'innerBlocks' => $inner,
+			'innerHTML'   => $text,
+		);
+		$secret = $block( 'secret' );
+		$column = $block( '', array(), array( $secret ) );
+		$public = $block( 'public' );
+		$blocks = array( $block( '', array( 'switchyardAudience' => 'logged_in' ), array( $column ) ), $block( '', array(), array( $public ) ) );
+		$post   = new WP_Post();
+
+		$post->post_content = 'switchyardAudience';
+
+		Functions\when( 'get_post' )->returnArg();
+		Functions\when( 'parse_blocks' )->justReturn( $blocks );
+
+		$this->assertSame( '', $filter->before_excerpt( '', $post ) );
+		$this->assertSame( '', $filter->skip_inside_hidden( null, $secret ) );
+		$this->assertSame( '', $filter->skip_inside_hidden( null, $column ) );
+		$this->assertNull( $filter->skip_inside_hidden( null, $public ) );
+
+		$this->assertSame( 'public', $filter->after_excerpt( 'public' ) );
+		$this->assertNull( $filter->skip_inside_hidden( null, $secret ) );
+
+		$this->user = 4;
+		$filter->before_excerpt( '', $post );
+		$this->assertNull( $filter->skip_inside_hidden( null, $secret ) );
 	}
 
 	public function test_the_visibility_attributes_are_registered_on_the_server_for_every_block(): void {

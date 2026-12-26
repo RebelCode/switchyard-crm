@@ -65,6 +65,18 @@ if ( ! class_exists( 'WP_Post' ) ) {
 	class WP_Post {
 
 		public int $ID = 0;
+
+		public string $post_content = '';
+	}
+}
+
+if ( ! class_exists( 'WP_Comment' ) ) {
+	// phpcs:ignore Generic.Files.OneObjectStructurePerFile
+	class WP_Comment {
+
+		public string $comment_ID = '0';
+
+		public string $comment_post_ID = '0';
 	}
 }
 
