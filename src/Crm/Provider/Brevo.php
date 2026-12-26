@@ -106,38 +106,25 @@ final class Brevo extends AbstractProvider implements SupportsLists, SupportsCon
 		return (string) $id;
 	}
 
-	/**
-	 * A new address goes in the EMAIL attribute. Brevo takes a contact who
-	 * unsubscribed off its blocklist when their address is updated, so it is only
-	 * sent when it is another one, and they are put back on the list.
-	 */
 	public function update_contact( string $contact_id, array $fields ): void {
-		$path  = '/contacts/' . rawurlencode( $contact_id );
-		$email = $fields['email'] ?? null;
-		unset( $fields['email'] );
+		$payload = array();
 
-		$attributes  = $this->to_attributes( $fields );
-		$blocklisted = array();
-
-		if ( is_string( $email ) && '' !== $email ) {
-			$contact = $this->http()->get( $path );
-
-			if ( 0 !== strcasecmp( $email, (string) $contact->path( 'email', '' ) ) ) {
-				$attributes['EMAIL'] = $email;
-				$blocklisted         = $contact->path( 'emailBlacklisted' ) ? array( 'emailBlacklisted' => true ) : array();
-			}
+		if ( isset( $fields['email'] ) ) {
+			$payload['email'] = $fields['email'];
+			unset( $fields['email'] );
 		}
 
-		if ( empty( $attributes ) ) {
+		$attributes = $this->to_attributes( $fields );
+
+		if ( ! empty( $attributes ) ) {
+			$payload['attributes'] = $attributes;
+		}
+
+		if ( empty( $payload ) ) {
 			return;
 		}
 
-		$this->http()->put( $path, array( 'attributes' => $attributes ) + $blocklisted );
-
-		if ( ! empty( $blocklisted ) ) {
-			// Brevo doesn't say which of the two wins in one request.
-			$this->http()->put( $path, $blocklisted );
-		}
+		$this->http()->put( '/contacts/' . rawurlencode( $contact_id ), $payload );
 	}
 
 	public function load_contact( string $contact_id ): array {
