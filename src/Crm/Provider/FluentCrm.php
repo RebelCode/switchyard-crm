@@ -7,6 +7,7 @@ namespace Switchyard\Crm\Provider;
 use Switchyard\Crm\Contracts\SupportsContactImport;
 use Switchyard\Crm\Contracts\SupportsLists;
 use Switchyard\Crm\Contracts\SupportsTags;
+use Switchyard\Crm\Exception\ApiException;
 use Switchyard\Crm\Exception\ConnectionException;
 use Switchyard\Crm\Exception\CrmException;
 use FluentCrm\App\Models\Lists;
@@ -104,6 +105,12 @@ final class FluentCrm extends AbstractProvider implements SupportsTags, Supports
 
 		$custom = $data['custom_values'] ?? array();
 		unset( $data['custom_values'] );
+
+		// Saving an address that another contact has throws one of FluentCRM's own
+		// exceptions, which nothing here would catch.
+		if ( ! empty( $data['email'] ) && ! in_array( $this->get_contact_id( $data['email'] ), array( null, $contact_id ), true ) ) {
+			throw new ApiException( esc_html__( 'Another FluentCRM contact already has this email address.', 'switchyard-crm' ) );
+		}
 
 		if ( ! empty( $data ) ) {
 			$subscriber->fill( $data )->save();
