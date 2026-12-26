@@ -39,6 +39,18 @@ $switchyard_clean_site = static function (): void {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query( "DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE '\_switchyard\_%'" );
 
+	// Order meta, for stores that keep orders in their own tables.
+	foreach ( array( 'wc_orders_meta', 'edd_ordermeta' ) as $table ) {
+		$table = $wpdb->prefix . $table;
+
+		// The table name is built from the prefix and a fixed list.
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table ) {
+			$wpdb->query( "DELETE FROM {$table} WHERE meta_key LIKE '\_switchyard\_%'" );
+		}
+		// phpcs:enable
+	}
+
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query( "DELETE FROM {$wpdb->termmeta} WHERE meta_key LIKE 'switchyard\_%'" );
 
@@ -52,7 +64,8 @@ $switchyard_clean_site = static function (): void {
 
 	// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
 	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $actions ) ) === $actions ) {
-		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
+		// The table names are built from the prefix and fixed names.
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$wpdb->query( "DELETE l FROM {$logs} l INNER JOIN {$actions} a ON a.action_id = l.action_id INNER JOIN {$groups} g ON g.group_id = a.group_id WHERE g.slug = 'switchyard'" );
 		$wpdb->query( "DELETE a FROM {$actions} a INNER JOIN {$groups} g ON g.group_id = a.group_id WHERE g.slug = 'switchyard'" );
 		// phpcs:enable
@@ -63,7 +76,14 @@ $switchyard_clean_site = static function (): void {
 };
 
 if ( is_multisite() ) {
-	foreach ( get_sites( array( 'fields' => 'ids' ) ) as $switchyard_blog_id ) {
+	$switchyard_blog_ids = get_sites(
+		array(
+			'fields' => 'ids',
+			'number' => 0,
+		)
+	);
+
+	foreach ( $switchyard_blog_ids as $switchyard_blog_id ) {
 		switch_to_blog( (int) $switchyard_blog_id );
 		$switchyard_clean_site();
 		restore_current_blog();
@@ -75,4 +95,4 @@ if ( is_multisite() ) {
 // User meta is shared by every site on a network, so it is cleared once. The
 // per-site keys carry a blog ID suffix on multisite.
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DELETE FROM {$wpdb->usermeta} WHERE meta_key LIKE 'switchyard\_contact\_id%' OR meta_key LIKE 'switchyard\_tags%' OR meta_key LIKE 'switchyard\_last\_sync%' OR meta_key LIKE 'switchyard\_wc\_%' OR meta_key LIKE 'switchyard\_edd\_%'" );
+$wpdb->query( "DELETE FROM {$wpdb->usermeta} WHERE meta_key LIKE 'switchyard\_contact\_id%' OR meta_key LIKE 'switchyard\_tags%' OR meta_key LIKE 'switchyard\_last\_sync%' OR meta_key LIKE 'switchyard\_confirmed\_email%' OR meta_key LIKE 'switchyard\_wc\_%' OR meta_key LIKE 'switchyard\_edd\_%'" );

@@ -22,7 +22,9 @@ final class UserImportTest extends TestCase {
 		Functions\when( 'apply_filters' )->returnArg( 2 );
 		Functions\when( 'do_action' )->justReturn( null );
 		Functions\when( 'update_user_meta' )->justReturn( true );
-		Functions\when( 'get_user_meta' )->justReturn( '' );
+		Functions\when( 'get_user_meta' )->alias(
+			static fn ( int $id, string $key ): string => 'switchyard_confirmed_email' === $key ? hash( 'sha256', 'alice@example.com' ) : ''
+		);
 		Functions\when( 'get_userdata' )->justReturn( $alice );
 		Functions\when( 'get_user_by' )->alias( static fn ( string $field, string $email ) => 'alice@example.com' === $email ? $alice : false );
 

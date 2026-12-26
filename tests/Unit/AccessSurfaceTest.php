@@ -38,6 +38,7 @@ final class AccessSurfaceTest extends TestCase {
 			'next post link'     => array( 'get_next_post_where' ),
 			'oembed'             => array( 'oembed_response_data' ),
 			'comment feed'       => array( 'comment_feed_where' ),
+			'single comment'     => array( 'rest_prepare_comment' ),
 		);
 	}
 

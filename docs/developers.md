@@ -11,7 +11,7 @@
 | `switchyard_refresh_tags( ?int $user_id = null )` | Pull the authoritative set from the CRM. |
 | `switchyard_sync_user( ?int $user_id, array $overrides = [] )` | Push now, skipping the queue. Returns the contact ID. |
 | `switchyard_sync_contact( string $email, array $fields, array $tags )` | Create or update a contact with no WordPress user. |
-| `switchyard_get_contact_id( ?int $user_id, bool $refresh = false )` | Resolve the CRM contact ID. |
+| `switchyard_get_contact_id( ?int $user_id, bool $refresh = false )` | The ID of the CRM contact the user is linked to. |
 | `switchyard_can_access( int $post_id, ?int $user_id = null )` | The access decision. |
 | `switchyard_available_tags()` | Every tag in the CRM, for building a UI. |
 | `switchyard_get_provider()` | The connected provider, or null. |
@@ -31,6 +31,7 @@ return empty.
 | `switchyard_gated_post_types` | Limit which post types are gateable. |
 | `switchyard_filter_query` | Skip query filtering for a specific query. |
 | `switchyard_should_sync_user` | Skip syncing a user. |
+| `switchyard_user_email_confirmed` | Say whether a user has confirmed their email address, if the site verifies addresses its own way. |
 | `switchyard_defer_sync` | Force synchronous sync. |
 | `switchyard_staging_mode` | Block all writes. |
 | `switchyard_http_args` | Alter request arguments. |
@@ -49,6 +50,7 @@ return empty.
 | `switchyard_register_integrations` | Add an integration to the registry. |
 | `switchyard_contact_created` / `switchyard_contact_updated` | After a write. |
 | `switchyard_tags_updated` | The cached tag set changed. |
+| `switchyard_moving_kept_tags` | A contact is about to get tags its user earned while they were written to another one. |
 | `switchyard_order_synced` | An order was synced. Receives a normalised `Order`. |
 | `switchyard_order_refunded` | An order was refunded. |
 | `switchyard_form_submitted` | A form was processed. |

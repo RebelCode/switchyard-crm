@@ -53,6 +53,8 @@ final class WebhookLinkingTest extends TestCase {
 		Functions\when( 'get_user_by' )->alias( fn ( string $field, string $email ) => 'alice@example.com' === $email ? $alice : false );
 		Functions\when( 'get_userdata' )->justReturn( $alice );
 		Functions\when( 'get_users' )->justReturn( array() );
+
+		$this->user_meta[4]['switchyard_confirmed_email'] = hash( 'sha256', 'alice@example.com' );
 	}
 
 	private function handle( FakeCrm $crm, Payload $payload ): \WP_REST_Response {

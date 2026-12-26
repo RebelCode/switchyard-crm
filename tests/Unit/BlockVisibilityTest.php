@@ -73,6 +73,32 @@ final class BlockVisibilityTest extends TestCase {
 		$this->assertSame( '', $this->render( array( 'switchyardAudience' => 'tags', 'switchyardTags' => array( '10' ) ) ) );
 	}
 
+	public function test_hidden_blocks_are_taken_out_of_the_content_with_all_that_is_inside(): void {
+		$world  = new World( new FakeCrm(), $this->createMock( Logger::class ) );
+		$filter = new BlockVisibility( $world->tags, new TagPicker( $world->tags ) );
+		$block  = static fn ( array $attrs, array $inner, array $content ): array => array(
+			'attrs'        => $attrs,
+			'innerBlocks'  => $inner,
+			'innerContent' => $content,
+		);
+		$public = $block( array(), array(), array( 'public<!--nextpage-->' ) );
+		$hidden = $block( array( 'switchyardAudience' => 'logged_in' ), array( $block( array(), array(), array( 'secret' ) ) ), array( '<div>', null, '</div>' ) );
+		$group  = $block( array(), array( $hidden, $public ), array( '<div>', null, ' ', null, '</div>' ) );
+		$pages  = array( 'one switchyardAudience', 'two' );
+
+		Functions\when( 'parse_blocks' )->justReturn( array( $hidden, $group ) );
+		Functions\when( 'serialize_blocks' )->alias( 'json_encode' );
+
+		$this->assertSame(
+			explode( '<!--nextpage-->', (string) json_encode( array( $block( array(), array( $public ), array( '<div>', ' ', null, '</div>' ) ) ) ) ),
+			$filter->filter_pages( $pages )
+		);
+		$this->assertSame( array( 'no rules' ), $filter->filter_pages( array( 'no rules' ) ) );
+
+		$this->user = 4;
+		$this->assertSame( $pages, $filter->filter_pages( $pages ) );
+	}
+
 	public function test_the_visibility_attributes_are_registered_on_the_server_for_every_block(): void {
 		$world  = new World( new FakeCrm(), $this->createMock( Logger::class ) );
 		$filter = new BlockVisibility( $world->tags, new TagPicker( $world->tags ) );

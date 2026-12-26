@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Switchyard\Access;
 
 use Switchyard\Settings;
+use WP_Comment;
 use WP_Comment_Query;
 use WP_Post;
 use WP_Query;
@@ -35,6 +36,7 @@ final class QueryFilter {
 		add_action( 'pre_get_posts', array( $this, 'exclude_restricted' ) );
 		add_filter( 'get_pages', array( $this, 'filter_pages' ) );
 		add_action( 'pre_get_comments', array( $this, 'exclude_restricted_comments' ) );
+		add_filter( 'rest_prepare_comment', array( $this, 'filter_rest_comment' ), 10, 2 );
 
 		// Custom post types are registered on init, after this runs.
 		add_action( 'init', array( $this, 'register_rest_filters' ), 20 );
@@ -94,6 +96,7 @@ final class QueryFilter {
 		$existing = $query->query_vars['post__not_in'] ?? array();
 		$existing = is_array( $existing ) ? $existing : array();
 
+		// phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_post__not_in -- the restricted set is small and cached, see filter_sitemap_query().
 		$query->query_vars['post__not_in'] = array_merge( $existing, $excluded );
 	}
 
@@ -289,6 +292,24 @@ final class QueryFilter {
 		$response->set_data( $data );
 
 		return $response;
+	}
+
+	/**
+	 * A comment that is asked for by its ID isn't looked up with a query.
+	 *
+	 * @param mixed $comment
+	 */
+	public function filter_rest_comment( WP_REST_Response $response, $comment ): WP_REST_Response {
+		if ( ! $comment instanceof WP_Comment || $this->rules->can_access( (int) $comment->comment_post_ID ) ) {
+			return $response;
+		}
+
+		return new WP_REST_Response(
+			array(
+				'id'                    => (int) $comment->comment_ID,
+				'switchyard_restricted' => true,
+			)
+		);
 	}
 
 	/**

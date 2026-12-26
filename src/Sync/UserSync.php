@@ -7,6 +7,7 @@ namespace Switchyard\Sync;
 use Switchyard\Crm\Exception\CircuitOpenException;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\Exception\RateLimitException;
+use Switchyard\Crm\Exception\WithdrawnException;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Logger\Logger;
 use Switchyard\Settings;
@@ -33,10 +34,14 @@ final class UserSync {
 
 	public const HOOK_REGISTER = 'switchyard_register_user';
 
+	public const HOOK_CONFIRM_EMAIL = 'switchyard_confirm_user_email';
+
 	public const META_LAST_SYNC = 'switchyard_last_sync';
 
 	/** @var array<int, bool> */
 	private array $in_flight = array();
+
+	private bool $erasing = false;
 
 	public function __construct( ProviderRegistry $registry, ContactResolver $resolver, FieldMap $fields, TagEngine $tags, Queue $queue, Settings $settings, Logger $logger ) {
 		$this->registry = $registry;
@@ -53,6 +58,15 @@ final class UserSync {
 		add_action( 'profile_update', array( $this, 'on_profile_update' ), 20, 2 );
 		add_action( 'wp_login', array( $this, 'on_login' ), 20, 2 );
 		add_action( 'delete_user', array( $this, 'on_delete' ) );
+		add_filter( 'wp_privacy_personal_data_erasers', array( $this, 'hold_during_erasure' ), PHP_INT_MAX );
+
+		// Both follow a link that was sent to the user's address.
+		add_action( 'password_reset', array( $this, 'on_email_link_used' ) );
+		add_action( 'wpmu_activate_user', array( $this, 'on_email_link_used' ) );
+
+		// WooCommerce passes only the user ID, and fires this in the same request
+		// that checked the proof against the account's current address.
+		add_action( 'woocommerce_customer_email_verified', array( $this, 'on_email_link_used' ) );
 
 		add_action(
 			self::HOOK_PUSH,
@@ -64,6 +78,14 @@ final class UserSync {
 		);
 		add_action( self::HOOK_PULL, array( $this, 'pull' ) );
 		add_action( self::HOOK_REGISTER, array( $this, 'register_user' ) );
+		add_action(
+			self::HOOK_CONFIRM_EMAIL,
+			function ( int $user_id, string $email_hash = '' ): void {
+				$this->confirm_email( $user_id, $email_hash );
+			},
+			10,
+			2
+		);
 	}
 
 	public function on_register( int $user_id ): void {
@@ -75,11 +97,53 @@ final class UserSync {
 	}
 
 	/**
+	 * @param mixed $user User object or ID.
+	 */
+	public function on_email_link_used( $user ): void {
+		$this->confirm_email( $user instanceof WP_User ? $user->ID : (int) $user );
+	}
+
+	/**
+	 * Records that the user owns their email address, which lets them be linked
+	 * to a contact that already had it.
+	 *
+	 * @param string|null $email_hash Only confirm this address, as hashed by ContactResolver::email_hash().
+	 */
+	public function confirm_email( int $user_id, ?string $email_hash = null ): bool {
+		$known = $this->resolver->email_confirmed( $user_id );
+
+		if ( ! $this->resolver->confirm_email( $user_id, $email_hash ) ) {
+			$this->logger->notice(
+				'This email was not confirmed, because it is missing or has changed since it was reviewed.',
+				array( 'user_id' => $user_id )
+			);
+
+			return false;
+		}
+
+		if ( null === $this->resolver->cached_id( $user_id ) ) {
+			$this->queue->dispatch( 'switchyard_refresh_user_tags', array( $user_id ) );
+		} elseif ( ! $known ) {
+			// push() has kept the address from their contact until now.
+			$this->queue->dispatch( self::HOOK_PUSH, array( $user_id, array() ) );
+		}
+
+		/**
+		 * Fires once a user has shown that they own their email address.
+		 *
+		 * @param int $user_id User ID.
+		 */
+		do_action( 'switchyard_email_confirmed', $user_id );
+
+		return true;
+	}
+
+	/**
 	 * Pushes a new user, then tags them, in one job so the tags always find the
 	 * contact the push just created.
 	 */
 	public function register_user( int $user_id ): void {
-		do_action( self::HOOK_PUSH, $user_id, array() );
+		do_action( self::HOOK_PUSH, $user_id, array() ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- the constant starts with switchyard_.
 
 		/** @var list<string> $register_tags */
 		$register_tags = $this->settings->array( 'register_tags' );
@@ -105,21 +169,52 @@ final class UserSync {
 	}
 
 	/**
+	 * Erasing a person's data can update their profile, WooCommerce's eraser for
+	 * one does. That must not send what is left of it to the CRM again.
+	 *
+	 * @param array<string, array<string, mixed>> $erasers
+	 * @return array<string, array<string, mixed>>
+	 */
+	public function hold_during_erasure( array $erasers ): array {
+		foreach ( $erasers as $key => $eraser ) {
+			$callback = $eraser['callback'] ?? null;
+
+			if ( ! is_callable( $callback ) ) {
+				continue;
+			}
+
+			$erasers[ $key ]['callback'] = function ( ...$args ) use ( $callback ) {
+				$this->erasing = true;
+
+				try {
+					return $callback( ...$args );
+				} finally {
+					$this->erasing = false;
+				}
+			};
+		}
+
+		return $erasers;
+	}
+
+	/**
  * @param mixed $old_data
  */
 	public function on_profile_update( int $user_id, $old_data = null ): void {
-		if ( ! $this->settings->bool( 'sync_on_profile_update' ) ) {
+		if ( $this->erasing || ! $this->settings->bool( 'sync_on_profile_update' ) ) {
 			return;
 		}
 
 		// The cached contact ID stays: it identifies the same CRM contact after
-		// an email change, and the push below sends the new address to it.
+		// an email change. The new address is sent to it once it is confirmed.
 		if ( $old_data instanceof WP_User ) {
 			$user = get_userdata( $user_id );
 
 			if ( $user instanceof WP_User && $user->user_email !== $old_data->user_email ) {
 				$this->logger->info(
-					'Email changed, so the next push sends the new address to the same CRM contact.',
+					$this->resolver->email_confirmed( $user_id )
+						? 'Email changed, so the next push sends the new address to the same CRM contact.'
+						: 'Email changed, so the new address is sent to the same CRM contact once it is confirmed.',
 					array( 'user_id' => $user_id )
 				);
 			}
@@ -146,7 +241,7 @@ final class UserSync {
 	}
 
 	public function on_delete( int $user_id ): void {
-		do_action( 'switchyard_user_deleted', $user_id, $this->resolver->cached_id( $user_id ) );
+		do_action( 'switchyard_user_deleted', $user_id, $this->resolver->cached_id( $user_id ) ?? $this->resolver->provisional_id( $user_id ) );
 	}
 
 	/**
@@ -188,6 +283,30 @@ final class UserSync {
 		try {
 			$payload    = $this->fields->to_crm( $user_id, $overrides );
 			$contact_id = $this->resolver->resolve( $user_id );
+			$confirmed  = $this->resolver->email_confirmed( $user_id, $user->user_email );
+			$has_fields = ! empty( $payload );
+
+			// Any other contact than a linked one was found by this address, or is
+			// about to be created with it.
+			$payload = $this->fields->limit_email( $payload, $user->user_email, $confirmed || null === $contact_id );
+
+			if ( null === $contact_id && ! $confirmed ) {
+				$contact_id = $this->resolver->provisional_id( $user_id );
+			}
+
+			if ( null === $contact_id && ! $confirmed ) {
+				// Asks the CRM directly so a failed lookup ends the push. Carrying
+				// on would create the contact, and most CRMs answer that with the
+				// existing one.
+				$contact_id = $this->resolver->lookup( $user->user_email );
+
+				if ( null !== $contact_id ) {
+					$this->logger->notice(
+						'A contact with this email already exists, so the user is not linked to it until their email is confirmed.',
+						array( 'user_id' => $user_id )
+					);
+				}
+			}
 
 			if ( null === $contact_id ) {
 				$email_field = $this->fields->email_field( $provider );
@@ -202,15 +321,22 @@ final class UserSync {
 
 				$contact_id = $provider->add_contact( $payload );
 
-				$this->resolver->store_id( $user_id, $contact_id );
+				$this->resolver->note_created( $contact_id, $user->user_email, $user_id );
+
+				if ( $confirmed ) {
+					$this->resolver->store_id( $user_id, $contact_id );
+				} else {
+					$this->resolver->store_provisional_id( $user_id, $contact_id, $user->user_email );
+				}
 
 				do_action( 'switchyard_contact_created', $user_id, $contact_id );
 			} else {
 				if ( empty( $payload ) ) {
-					return null;
+					return $has_fields ? $contact_id : null;
 				}
 
-				$provider->update_contact( $contact_id, $payload );
+				$rest       = $this->fields->limit_email( $payload, $user->user_email, false );
+				$contact_id = $this->resolver->update( $contact_id, $payload, $rest, $user->user_email, $user_id );
 
 				do_action( 'switchyard_contact_updated', $user_id, $contact_id );
 			}
@@ -233,6 +359,9 @@ final class UserSync {
 				)
 			);
 
+			return null;
+		} catch ( WithdrawnException $exception ) {
+			// Stopped on purpose.
 			return null;
 		} catch ( CircuitOpenException $exception ) {
 			// Already logged when the breaker tripped.
@@ -321,6 +450,18 @@ final class UserSync {
 		$existing = get_user_by( 'email', $email );
 
 		if ( $existing instanceof WP_User ) {
+			if ( $this->resolver->cached_id( $existing->ID ) !== $contact_id && ! $this->resolver->email_confirmed( $existing->ID ) ) {
+				$this->logger->notice(
+					'This contact was not linked to the user with the same email, because that email is not confirmed.',
+					array(
+						'contact_id' => $contact_id,
+						'user_id'    => $existing->ID,
+					)
+				);
+
+				return null;
+			}
+
 			$this->resolver->store_id( $existing->ID, $contact_id );
 			$this->fields->to_wordpress( $existing->ID, $data );
 			$this->tags->load_tags( $existing->ID );
@@ -365,7 +506,7 @@ final class UserSync {
 	 * @param array<string, mixed> $data
 	 */
 	private function find_email( array $data ): ?string {
-		foreach ( array( 'email', 'Email', 'email_address' ) as $key ) {
+		foreach ( FieldMap::EMAIL_FIELDS as $key ) {
 			if ( isset( $data[ $key ] ) && is_string( $data[ $key ] ) && is_email( $data[ $key ] ) ) {
 				return $data[ $key ];
 			}

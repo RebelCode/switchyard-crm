@@ -10,8 +10,10 @@ use Switchyard\Crm\Contracts\SupportsLists;
 use Switchyard\Crm\Contracts\SupportsTags;
 use Switchyard\Crm\Contracts\SupportsTracking;
 use Switchyard\Crm\Contracts\SupportsWebhooks;
+use Switchyard\Crm\Contracts\UpdatesByAddress;
 use Switchyard\Crm\Exception\ConnectionException;
 use Switchyard\Crm\Exception\CrmException;
+use Switchyard\Crm\Exception\NotFoundException;
 use Switchyard\Webhook\Payload;
 use WP_REST_Request;
 
@@ -27,7 +29,8 @@ final class ActiveCampaign extends AbstractProvider implements
 	SupportsTracking,
 	SupportsEvents,
 	SupportsWebhooks,
-	SupportsContactImport {
+	SupportsContactImport,
+	UpdatesByAddress {
 
 	private const PAGE_SIZE = 100;
 
@@ -106,17 +109,33 @@ final class ActiveCampaign extends AbstractProvider implements
 	}
 
 	public function update_contact( string $contact_id, array $fields ): void {
-		$payload = $this->to_payload( $fields );
+		$path = '/contacts/' . rawurlencode( $contact_id );
+		$body = array( 'contact' => $this->to_payload( $fields ) );
 
-		// The sync endpoint upserts on email, which avoids a race where two
-		// requests both create the same contact.
-		if ( isset( $payload['email'] ) ) {
-			$this->http()->post( '/contact/sync', array( 'contact' => $payload ) );
+		if ( ! isset( $body['contact']['email'] ) ) {
+			// Without an address a deleted contact can't be created again, so every
+			// update would fail. Asking for it first keeps that from pausing the CRM.
+			$this->http()->get( $path );
+			$this->http()->put( $path, $body );
 
 			return;
 		}
 
-		$this->http()->put( '/contacts/' . rawurlencode( $contact_id ), array( 'contact' => $payload ) );
+		try {
+			$this->http()->put( $path, $body );
+		} catch ( NotFoundException $exception ) {
+			$this->http()->post( '/contact/sync', $body );
+		}
+	}
+
+	public function update_by_address( array $fields ): bool {
+		if ( empty( $fields['email'] ) ) {
+			return false;
+		}
+
+		$this->add_contact( $fields );
+
+		return true;
 	}
 
 	public function load_contact( string $contact_id ): array {

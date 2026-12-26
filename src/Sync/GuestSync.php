@@ -52,7 +52,9 @@ final class GuestSync {
 	 * @return string|null The contact ID, or null when nothing was written.
 	 */
 	public function push( string $email, array $fields = array(), array $tags = array(), bool $update_existing = true ): ?string {
-		if ( ! is_email( $email ) ) {
+		// Stores put an address that ends in .invalid, which nobody can have, on the
+		// orders of someone who was erased.
+		if ( ! is_email( $email ) || str_ends_with( strtolower( $email ), '.invalid' ) ) {
 			return null;
 		}
 
@@ -68,12 +70,16 @@ final class GuestSync {
 			return null;
 		}
 
+		$fields = $this->field_map->limit_email( $fields, $email, true );
+
 		// If the email belongs to a real user, treat it as that user so the
 		// contact mapping and tag cache stay correct.
 		$user_id = $this->resolver->user_for_email( $email );
 
 		try {
-			$contact_id = $this->resolver->resolve_by_email( $email, $user_id );
+			$contact_id = null !== $user_id && $this->resolver->email_confirmed( $user_id )
+				? $this->resolver->resolve( $user_id )
+				: $this->resolver->resolve_by_email( $email );
 
 			if ( null === $contact_id ) {
 				$email_field = $this->field_map->email_field( $provider );
@@ -93,11 +99,14 @@ final class GuestSync {
 				$fields[ $email_field ] = $email;
 				$contact_id             = $provider->add_contact( $fields );
 
-				if ( null !== $user_id && ! $unverified ) {
+				$this->resolver->note_created( $contact_id, $email );
+
+				if ( null !== $user_id && ! $unverified && $this->resolver->email_confirmed( $user_id ) ) {
 					$this->resolver->store_id( $user_id, $contact_id );
 				}
 			} elseif ( $update_existing && ! empty( $fields ) ) {
-				$provider->update_contact( $contact_id, $fields );
+				$rest       = $this->field_map->limit_email( $fields, $email, false );
+				$contact_id = $this->resolver->update( $contact_id, $fields, $rest, $email, $user_id );
 			}
 		} catch ( CrmException $e ) {
 			$this->logger->error(

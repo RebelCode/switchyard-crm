@@ -18,6 +18,9 @@ final class FieldMap {
 
 	public const OPTION = 'switchyard_field_map';
 
+	/** What CRMs call the field with a contact's own email. */
+	public const EMAIL_FIELDS = array( 'email', 'Email', 'email_address' );
+
 	/** @var array<string, array{crm_field: string, type: string, active: bool}>|null */
 	private ?array $map = null;
 
@@ -112,6 +115,36 @@ final class FieldMap {
 		}
 
 		return null;
+	}
+
+	/**
+	 * Takes out any address that isn't known to be the contact's own, and leaves
+	 * the other fields as they are.
+	 *
+	 * @param array<string, mixed> $payload Keyed by CRM field identifier.
+	 * @param string               $email   The only address the contact's email can be set to.
+	 * @param bool                 $allowed Whether it can be sent now, in any field.
+	 * @return array<string, mixed>
+	 */
+	public function limit_email( array $payload, string $email, bool $allowed ): array {
+		$mapped = $this->is_mapped( 'user_email' ) ? $this->all()['user_email']['crm_field'] : '';
+
+		foreach ( $payload as $field => $value ) {
+			$same = is_string( $value ) && 0 === strcasecmp( trim( $value ), $email );
+
+			if ( $same && $allowed ) {
+				continue;
+			}
+
+			// Another WordPress field can be mapped to the same one.
+			if ( $allowed && (string) $field === $mapped ) {
+				$payload[ $field ] = $email;
+			} elseif ( $same || (string) $field === $mapped || in_array( $field, self::EMAIL_FIELDS, true ) ) {
+				unset( $payload[ $field ] );
+			}
+		}
+
+		return $payload;
 	}
 
 	/**

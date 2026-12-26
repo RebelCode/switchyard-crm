@@ -7,8 +7,13 @@ namespace Switchyard\Integration\Ecommerce;
 use Switchyard\Admin\PostMetaBox;
 use Switchyard\Crm\Order;
 use Switchyard\Crm\OrderLine;
+use Switchyard\Features;
 use Switchyard\Integration\AbstractIntegration;
+use Switchyard\Logger\Logger;
+use Switchyard\Sync\ContactResolver;
 use Switchyard\Sync\GuestSync;
+use Switchyard\Sync\Queue;
+use Switchyard\Sync\TagEngine;
 use Switchyard\Sync\UserSync;
 use WC_Order;
 use WC_Order_Item_Product;
@@ -17,14 +22,36 @@ use WC_Order_Item_Product;
  * WooCommerce.
  *
  * Covers customer sync, per-product and per-status tagging, guest checkout and
- * refund handling. Each synced order is also published as an Order value
+ * refund handling. Placing an order syncs the contact; purchase tags wait until
+ * the order is paid. Each synced order is also published as an Order value
  * object on the switchyard_order_synced hook, which is the documented way to do
  * something else with the order.
  */
-final class WooCommerce extends AbstractIntegration {
+final class WooCommerce extends AbstractIntegration implements OrderStore {
+
+	public const HOOK_SETTLE_TAGS = 'switchyard_settle_order_tags';
+
+	public const HOOK_SYNC_CONTACT = 'switchyard_sync_order_contact';
 
 	private const META_SYNCED = '_switchyard_synced';
 
+	/** Set on an order from an earlier version that left a paid status without a payment date. */
+	private const META_WAS_PAID = '_switchyard_was_paid';
+
+	private const REVERSED_STATUSES = array( 'cancelled', 'refunded', 'failed' );
+
+	private ContactResolver $resolver;
+	private GuestSync $guests;
+	private PurchaseTags $purchases;
+
+	public function __construct( UserSync $sync, TagEngine $tags, Queue $queue, Features $features, Logger $logger, ContactResolver $resolver, GuestSync $guests, PurchaseTags $purchases ) {
+		$this->resolver  = $resolver;
+		$this->guests    = $guests;
+		$this->purchases = $purchases;
+		parent::__construct( $sync, $tags, $queue, $features, $logger );
+
+		$purchases->add_store( $this );
+	}
 
 	public function get_slug(): string {
 		return 'woocommerce';
@@ -38,11 +65,18 @@ final class WooCommerce extends AbstractIntegration {
 		return class_exists( 'WooCommerce' );
 	}
 
+	public function order_jobs(): array {
+		return array( self::HOOK_SYNC_CONTACT, self::HOOK_SETTLE_TAGS );
+	}
+
 	public function register_hooks(): void {
 		add_action( 'woocommerce_checkout_order_processed', array( $this, 'on_order_placed' ), 20 );
 		add_action( 'woocommerce_order_status_changed', array( $this, 'on_status_changed' ), 20, 4 );
+		add_action( 'woocommerce_payment_complete', array( $this, 'on_payment_complete' ), 20 );
 		add_action( 'woocommerce_order_refunded', array( $this, 'on_refund' ), 20, 2 );
 		add_action( 'woocommerce_customer_save_address', array( $this, 'on_address_saved' ), 20 );
+		add_action( self::HOOK_SETTLE_TAGS, array( $this, 'settle_order_tags' ) );
+		add_action( self::HOOK_SYNC_CONTACT, array( $this, 'sync_order_contact' ) );
 
 		add_filter( 'switchyard_wp_fields', array( $this, 'add_billing_fields' ) );
 	}
@@ -96,6 +130,26 @@ final class WooCommerce extends AbstractIntegration {
 				}
 
 				$this->sync_order( $order );
+
+				if ( $this->has_been_paid( $order ) ) {
+					$this->queue->dispatch( self::HOOK_SETTLE_TAGS, array( $order_id ) );
+				}
+			}
+		);
+	}
+
+	/**
+	 * Covers stores that move paid orders to a status of their own, which
+	 * WooCommerce doesn't count as paid. The status change covers the rest.
+	 */
+	public function on_payment_complete( int $order_id ): void {
+		$this->guard(
+			function () use ( $order_id ): void {
+				$order = wc_get_order( $order_id );
+
+				if ( $order instanceof WC_Order && ! $order->is_paid() ) {
+					$this->queue->dispatch( self::HOOK_SETTLE_TAGS, array( $order_id ) );
+				}
 			}
 		);
 	}
@@ -105,7 +159,7 @@ final class WooCommerce extends AbstractIntegration {
  */
 	public function on_status_changed( int $order_id, string $from, string $to, $order = null ): void {
 		$this->guard(
-			function () use ( $order_id, $to, $order ): void {
+			function () use ( $order_id, $from, $to, $order ): void {
 				if ( ! $order instanceof WC_Order ) {
 					$order = wc_get_order( $order_id );
 				}
@@ -118,6 +172,15 @@ final class WooCommerce extends AbstractIntegration {
 				// transitions and orders created in the admin.
 				if ( ! $order->get_meta( self::META_SYNCED ) ) {
 					$this->sync_order( $order );
+				}
+
+				if ( null === $order->get_date_paid() && ! is_array( $order->get_meta( PurchaseTags::META_RECORD ) ) && in_array( $from, wc_get_is_paid_statuses(), true ) ) {
+					$order->update_meta_data( self::META_WAS_PAID, 1 );
+					$order->save();
+				}
+
+				if ( $this->has_been_paid( $order ) || in_array( $to, self::REVERSED_STATUSES, true ) ) {
+					$this->queue->dispatch( self::HOOK_SETTLE_TAGS, array( $order_id ) );
 				}
 
 				$user_id = $order->get_user_id();
@@ -150,30 +213,18 @@ final class WooCommerce extends AbstractIntegration {
 			return;
 		}
 
-		$tags = $this->tags_for_order( $order );
-
 		if ( $user_id > 0 ) {
 			$this->store_customer_stats( $user_id, $order );
+		}
 
-			$this->queue->dispatch(
-				UserSync::HOOK_PUSH,
-				array( $user_id, $this->billing_overrides( $order ) )
-			);
-
-			if ( ! empty( $tags ) ) {
-				$this->tag_user( $user_id, $tags );
-			}
-		} else {
-			// Guest checkout. Field values come straight off the order,
-			// because there is no user record to read them from.
-			$this->queue->dispatch(
-				GuestSync::HOOK,
-				array( $email, $this->guest_fields( $order ), $tags )
-			);
+		if ( ! $order->get_meta( self::META_SYNCED ) ) {
+			$order->update_meta_data( PurchaseTags::META_RECORD, array() );
 		}
 
 		$order->update_meta_data( self::META_SYNCED, time() );
 		$order->save();
+
+		$this->queue->dispatch( self::HOOK_SYNC_CONTACT, array( $order->get_id() ) );
 
 		/**
 		 * Fires once a WooCommerce order has been synced to the CRM.
@@ -205,12 +256,7 @@ final class WooCommerce extends AbstractIntegration {
 
 				// Purchase tags are removed on refund, otherwise a refunded
 				// customer keeps the access their purchase granted.
-				if ( ! empty( $options['remove_tags_on_refund'] ) && $user_id > 0 ) {
-					$this->queue->dispatch(
-						'switchyard_remove_tags_async',
-						array( $user_id, $this->tags_for_order( $order ) )
-					);
-				}
+				$this->queue->dispatch( self::HOOK_SETTLE_TAGS, array( $order_id ) );
 
 				do_action( 'switchyard_order_refunded', $this->to_order( $order ), $user_id );
 			}
@@ -225,13 +271,206 @@ final class WooCommerce extends AbstractIntegration {
 		);
 	}
 
+	public function sync_order_contact( int $order_id ): void {
+		$this->guard(
+			function () use ( $order_id ): void {
+				$order = wc_get_order( $order_id );
+
+				if ( $order instanceof WC_Order ) {
+					$this->push_contact( $order );
+				}
+			}
+		);
+	}
+
+	private function push_contact( WC_Order $order ): ?string {
+		$user_id = $order->get_user_id();
+
+		// Field values for a guest come straight off the order, because there is
+		// no user record to read them from. A push with nothing to send names no
+		// contact, though there may be one from when they signed up.
+		$contact_id = $user_id > 0
+			? $this->sync->push( $user_id, $this->billing_overrides( $order ) ) ?? $this->resolver->cached_id( $user_id ) ?? $this->resolver->provisional_id( $user_id )
+			: $this->guests->push( $order->get_billing_email(), $this->guest_fields( $order ) );
+
+		if ( null !== $contact_id ) {
+			$this->purchases->synced( $this, $order->get_id(), $contact_id );
+		}
+
+		return $contact_id;
+	}
+
+	public function settle_order_tags( int $order_id ): void {
+		$this->guard(
+			function () use ( $order_id ): void {
+				$this->purchases->settle(
+					$this,
+					$order_id,
+					fn (): ?string => $this->contact_for( $order_id ),
+					! empty( $this->options()['remove_tags_on_refund'] )
+				);
+			}
+		);
+	}
+
+	private function contact_for( int $order_id ): ?string {
+		$order = wc_get_order( $order_id );
+
+		if ( ! $order instanceof WC_Order ) {
+			return null;
+		}
+
+		$user_id = $order->get_user_id();
+
+		return ( $user_id > 0 ? $this->resolver->writable_contact( $user_id ) : null ) ?? $this->push_contact( $order );
+	}
+
+	private function has_been_paid( WC_Order $order ): bool {
+		if ( $order->is_paid() ) {
+			return true;
+		}
+
+		return null !== $order->get_date_paid()
+			&& ! $order->has_status( array_merge( self::REVERSED_STATUSES, array( 'pending', 'on-hold', 'checkout-draft' ) ) );
+	}
+
+	public function purchase( int $order_id ): ?Purchase {
+		$order = wc_get_order( $order_id );
+
+		if ( ! $order instanceof WC_Order ) {
+			return null;
+		}
+
+		$record      = $order->get_meta( PurchaseTags::META_RECORD );
+		$status_tags = $this->options()['status_tags'] ?? array();
+
+		$purchase           = new Purchase( $this, $order_id );
+		$purchase->user_id  = $order->get_user_id();
+		$purchase->email    = $order->get_billing_email();
+		$purchase->paid     = $this->has_been_paid( $order );
+		$purchase->reversed = $order->has_status( self::REVERSED_STATUSES );
+		$purchase->record   = is_array( $record ) ? $record : array();
+
+		// Earlier versions gave the tags at checkout and kept no record of them. A
+		// cash on delivery order has no payment date until it is completed.
+		$purchase->legacy = ! is_array( $record ) && $order->get_meta( self::META_SYNCED )
+			&& ( null !== $order->get_date_paid() || $order->is_paid() || $order->get_meta( self::META_WAS_PAID ) );
+
+		foreach ( $order->get_items() as $item ) {
+			$quantity = abs( $order->get_qty_refunded_for_item( $item->get_id() ) );
+
+			if ( $quantity > 0 && $quantity >= $item->get_quantity() ) {
+				$purchase->refunded_items[] = $item->get_id();
+			}
+		}
+
+		// A guest's status tags aren't recorded anywhere else.
+		if ( $purchase->user_id <= 0 && is_array( $status_tags ) ) {
+			$purchase->status_tags = array_map( 'strval', array_merge( array(), ...array_values( array_filter( $status_tags, 'is_array' ) ) ) );
+		}
+
+		return $purchase;
+	}
+
+	public function purchase_ids( int $user_id, array $emails, string $contact_id ): array {
+		$customer = array_merge( $user_id > 0 ? array( $user_id ) : array(), array_values( array_filter( $emails, 'is_email' ) ) );
+		$queries  = array();
+
+		if ( ! empty( $customer ) ) {
+			$queries[] = array( 'customer' => $customer );
+		}
+
+		if ( '' !== $contact_id ) {
+			// phpcs:disable WordPress.DB.SlowDBQuery
+			$queries[] = array(
+				'meta_key'   => PurchaseTags::META_CONTACT,
+				'meta_value' => $contact_id,
+			);
+			// phpcs:enable WordPress.DB.SlowDBQuery
+		}
+
+		$ids = array();
+
+		foreach ( $queries as $query ) {
+			$found = wc_get_orders(
+				array_merge(
+					$query,
+					array(
+						'type'   => 'shop_order',
+						'limit'  => -1,
+						'return' => 'ids',
+					)
+				)
+			);
+
+			$ids = array_merge( $ids, array_map( 'intval', $found ) );
+		}
+
+		return array_values( array_unique( $ids ) );
+	}
+
+	public function purchase_tags( int $order_id ): array {
+		$order = wc_get_order( $order_id );
+		$items = array();
+
+		if ( ! $order instanceof WC_Order ) {
+			return array(
+				'all'         => array(),
+				'every_order' => array(),
+				'items'       => array(),
+			);
+		}
+
+		foreach ( $order->get_items() as $item ) {
+			$items[ $item->get_id() ] = $this->tags_for_items( array( $item ) );
+		}
+
+		return array(
+			'all'         => $this->tags_for_order( $order ),
+			'every_order' => $this->option_tags( 'purchase_tags' ),
+			'items'       => $items,
+		);
+	}
+
+	public function save_purchase_meta( int $order_id, array $meta ): void {
+		$order = wc_get_order( $order_id );
+
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+
+		foreach ( $meta as $key => $value ) {
+			$order->update_meta_data( $key, $value );
+		}
+
+		$order->save();
+	}
+
 	/**
 	 * @return list<string>
 	 */
 	private function tags_for_order( WC_Order $order ): array {
+		$tags   = $this->tags_for_items( $order->get_items() );
+		$global = $this->option_tags( 'purchase_tags' );
+
+		/** @var list<string> $result */
+		$result = apply_filters(
+			'switchyard_woocommerce_order_tags',
+			array_values( array_unique( array_merge( $tags, $global ) ) ),
+			$order
+		);
+
+		return $result;
+	}
+
+	/**
+	 * @param array<mixed> $items
+	 * @return list<string>
+	 */
+	private function tags_for_items( array $items ): array {
 		$tags = array();
 
-		foreach ( $order->get_items() as $item ) {
+		foreach ( $items as $item ) {
 			if ( ! $item instanceof WC_Order_Item_Product ) {
 				continue;
 			}
@@ -249,16 +488,7 @@ final class WooCommerce extends AbstractIntegration {
 			}
 		}
 
-		$global = $this->option_tags( 'purchase_tags' );
-
-		/** @var list<string> $result */
-		$result = apply_filters(
-			'switchyard_woocommerce_order_tags',
-			array_values( array_unique( array_merge( $tags, $global ) ) ),
-			$order
-		);
-
-		return $result;
+		return $tags;
 	}
 
 	/**

@@ -15,6 +15,7 @@ use Switchyard\Admin\PostMetaBox;
 use Switchyard\Crm\Http\Client;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Features;
+use Switchyard\Integration\Ecommerce\PurchaseTags;
 use Switchyard\Integration\Registry as IntegrationRegistry;
 use Switchyard\Logger\Logger;
 use Switchyard\Plugin;
@@ -50,6 +51,7 @@ final class ContainerWiringTest extends TestCase {
 		Queue::class,
 		UserSync::class,
 		GuestSync::class,
+		PurchaseTags::class,
 		Rules::class,
 		ContentGate::class,
 		QueryFilter::class,

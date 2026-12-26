@@ -99,7 +99,7 @@ final class RuleFields {
 			return;
 		}
 
-		$tags = TagPicker::posted( $_POST['switchyard_term_tags'] ?? array() ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized per value.
+		$tags = TagPicker::posted( $_POST['switchyard_term_tags'] ?? array() ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- TagPicker::posted() unslashes and sanitizes each value.
 
 		if ( array() === $tags ) {
 			delete_term_meta( $term_id, Rules::TERM_META_TAGS );
@@ -184,7 +184,7 @@ final class RuleFields {
 			return;
 		}
 
-		$tags = TagPicker::posted( $_POST['switchyard_menu_tags'][ $item_id ] ?? array() ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized per value.
+		$tags = TagPicker::posted( $_POST['switchyard_menu_tags'][ $item_id ] ?? array() ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- TagPicker::posted() unslashes and sanitizes each value.
 
 		if ( array() === $tags ) {
 			delete_post_meta( $item_id, MenuFilter::META_TAGS );

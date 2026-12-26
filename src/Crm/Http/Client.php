@@ -9,7 +9,9 @@ use Switchyard\Crm\Exception\CircuitOpenException;
 use Switchyard\Crm\Exception\ConnectionException;
 use Switchyard\Crm\Exception\NotFoundException;
 use Switchyard\Crm\Exception\RateLimitException;
+use Switchyard\Crm\Exception\WithdrawnException;
 use Switchyard\Logger\Logger;
+use Switchyard\Sync\Queue;
 use WP_Error;
 
 /**
@@ -22,6 +24,7 @@ use WP_Error;
 final class Client {
 
 	private Logger $logger;
+	private ?Queue $queue;
 	private const MAX_ATTEMPTS      = 3;
 	private const BASE_BACKOFF      = 1;
 	private const MAX_BACKOFF       = 30;
@@ -36,8 +39,9 @@ final class Client {
 
 	private string $provider_slug = 'unknown';
 
-	public function __construct( Logger $logger ) {
+	public function __construct( Logger $logger, ?Queue $queue = null ) {
 		$this->logger = $logger;
+		$this->queue  = $queue;
 	}
 
 	/**
@@ -101,6 +105,7 @@ final class Client {
 	 * @param array<string, scalar|null> $query
 	 *
 	 * @throws CircuitOpenException When the provider is in cooldown.
+	 * @throws WithdrawnException   When the person was erased since the job that asks for this was queued.
 	 * @throws ConnectionException  On transport failure.
 	 * @throws RateLimitException   When retries are exhausted against a 429.
 	 * @throws NotFoundException    On 404.
@@ -139,6 +144,11 @@ final class Client {
 
 		while ( true ) {
 			++$attempt;
+
+			// Every time, because the wait before a retry can be long.
+			if ( null !== $this->queue && $this->queue->is_withdrawn() ) {
+				throw new WithdrawnException( esc_html__( 'This person was erased, so nothing more is sent about them.', 'switchyard-crm' ) );
+			}
 
 			$raw = wp_safe_remote_request( $url, $args );
 
@@ -184,7 +194,12 @@ final class Client {
 				continue;
 			}
 
-			$this->record_failure();
+			// A CRM that says it doesn't have a contact is working, and so is one
+			// that says another contact has the address.
+			if ( ! ( 'GET' === $method && 404 === $response->status ) && ! $this->is_duplicate( $response ) ) {
+				$this->record_failure();
+			}
+
 			$this->log_exchange( $method, $url, $body, $response, 'error' );
 
 			// to_exception() escapes the message it builds.
@@ -265,7 +280,10 @@ final class Client {
 			? $path
 			: $this->base_url . '/' . ltrim( $path, '/' );
 
-		return empty( $query ) ? $url : add_query_arg( array_filter( $query, static fn( $v ) => null !== $v ), $url );
+		// add_query_arg() doesn't encode values, and an address can hold any of + % & and #.
+		$query = http_build_query( $query, '', '&', PHP_QUERY_RFC3986 );
+
+		return '' === $query ? $url : $url . ( str_contains( $url, '?' ) ? '&' : '?' ) . $query;
 	}
 
 	/** @param array<string, mixed> $raw */
@@ -296,6 +314,14 @@ final class Client {
 
 	private function is_retryable( int $status ): bool {
 		return 429 === $status || $status >= 500;
+	}
+
+	/**
+	 * CRMs have no status or code in common for this, only the words.
+	 */
+	private function is_duplicate( Response $response ): bool {
+		return in_array( $response->status, array( 400, 409, 422 ), true )
+			&& 1 === preg_match( '/duplicate|already/i', $response->body );
 	}
 
 	private function retry_delay( Response $response, int $attempt ): int {

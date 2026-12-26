@@ -19,6 +19,7 @@ use Switchyard\Admin\UserPanel;
 use Switchyard\Crm\Http\Client;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Integration\Ecommerce\EasyDigitalDownloads;
+use Switchyard\Integration\Ecommerce\PurchaseTags;
 use Switchyard\Integration\Ecommerce\WooCommerce;
 use Switchyard\Integration\Forms\ContactForm7;
 use Switchyard\Integration\Forms\FluentForms;
@@ -73,7 +74,7 @@ final class Plugin {
 
 		$c->set(
 			Client::class,
-			static fn ( Container $c ): Client => new Client( $c->get( Logger::class ) )
+			static fn ( Container $c ): Client => new Client( $c->get( Logger::class ), $c->get( Queue::class ) )
 		);
 
 		$c->set(
@@ -143,6 +144,11 @@ final class Plugin {
 				$c->get( Settings::class ),
 				$c->get( Logger::class )
 			)
+		);
+
+		$c->set(
+			PurchaseTags::class,
+			static fn ( Container $c ): PurchaseTags => new PurchaseTags( $c->get( ContactResolver::class ), $c->get( TagEngine::class ), $c->get( Logger::class ) )
 		);
 
 		$c->set(
@@ -242,7 +248,7 @@ final class Plugin {
 
 		$c->set(
 			Privacy::class,
-			static fn ( Container $c ): Privacy => new Privacy( $c->get( ContactResolver::class ), $c->get( TagEngine::class ) )
+			static fn ( Container $c ): Privacy => new Privacy( $c->get( ContactResolver::class ), $c->get( TagEngine::class ), $c->get( PurchaseTags::class ), $c->get( Queue::class ) )
 		);
 
 		$c->set(
@@ -278,6 +284,7 @@ final class Plugin {
 
 		Installer::maybe_upgrade();
 
+		$this->get( Queue::class )->register_hooks();
 		$this->get( UserSync::class )->register_hooks();
 		$this->get( GuestSync::class )->register_hooks();
 		$this->get( ContentGate::class )->register_hooks();
@@ -286,6 +293,7 @@ final class Plugin {
 		$this->get( Shortcodes::class )->register_hooks();
 		$this->get( BlockVisibility::class )->register_hooks();
 		$this->get( Privacy::class )->register_hooks();
+		$this->get( PurchaseTags::class )->register_hooks();
 		$this->get( Listener::class )->register_hooks();
 		$this->get( SiteTracking::class )->register_hooks();
 
@@ -360,7 +368,10 @@ final class Plugin {
 				$c->get( TagEngine::class ),
 				$c->get( Queue::class ),
 				$c->get( Features::class ),
-				$c->get( Logger::class )
+				$c->get( Logger::class ),
+				$c->get( ContactResolver::class ),
+				$c->get( GuestSync::class ),
+				$c->get( PurchaseTags::class )
 			)
 		);
 
@@ -371,7 +382,10 @@ final class Plugin {
 				$c->get( TagEngine::class ),
 				$c->get( Queue::class ),
 				$c->get( Features::class ),
-				$c->get( Logger::class )
+				$c->get( Logger::class ),
+				$c->get( ContactResolver::class ),
+				$c->get( GuestSync::class ),
+				$c->get( PurchaseTags::class )
 			)
 		);
 

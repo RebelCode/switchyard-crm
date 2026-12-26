@@ -134,7 +134,9 @@ final class IntegrationSettings {
 			esc_html__( 'Refunds', 'switchyard-crm' ),
 			esc_attr( $slug ),
 			checked( ! empty( $stored['remove_tags_on_refund'] ), true, false ),
-			esc_html__( 'Remove the purchase tags when an order is refunded', 'switchyard-crm' )
+			'woocommerce' === $slug
+				? esc_html__( 'Remove the purchase tags when a paid order is refunded, cancelled or fails', 'switchyard-crm' )
+				: esc_html__( 'Remove the purchase tags when an order is refunded', 'switchyard-crm' )
 		);
 
 		if ( 'woocommerce' === $slug && function_exists( 'wc_get_order_statuses' ) ) {
@@ -275,9 +277,10 @@ final class IntegrationSettings {
 	}
 
 	/**
-	 * The nonce and capability are checked by AdminPages::handle_save().
+	 * The nonce and capability are checked by AdminPages::handle_save(). Every
+	 * value is unslashed and sanitized where it is used below, or in TagPicker::posted().
 	 *
-	 * phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+	 * phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 	 */
 	public function save(): void {
 		if ( ! empty( $_POST['register_tags_present'] ) ) {
@@ -360,5 +363,5 @@ final class IntegrationSettings {
 		}
 	}
 
-	// phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+	// phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
 }

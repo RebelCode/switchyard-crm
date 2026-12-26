@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Switchyard\Crm\Provider;
 
+use Switchyard\Crm\Contracts\ChangesContactIds;
 use Switchyard\Crm\Contracts\SupportsContactImport;
 use Switchyard\Crm\Contracts\SupportsLists;
 use Switchyard\Crm\Contracts\SupportsTags;
@@ -18,9 +19,12 @@ use Switchyard\Crm\Exception\NotFoundException;
  * credentials rather than an optional setting. Tags are addressed by name,
  * not ID, which is why the tag identifiers here are names.
  */
-final class Mailchimp extends AbstractProvider implements SupportsTags, SupportsLists, SupportsContactImport {
+final class Mailchimp extends AbstractProvider implements SupportsTags, SupportsLists, SupportsContactImport, ChangesContactIds {
 
 	private const PAGE_SIZE = 1000;
+
+	/** @var array<string, string> Old member ID => new one. */
+	private array $moved = array();
 
 	public function get_slug(): string {
 		return 'mailchimp';
@@ -146,12 +150,23 @@ final class Mailchimp extends AbstractProvider implements SupportsTags, Supports
 
 	/**
 	 * The member hash is derived from the email, so an email change means the
-	 * old record has to be addressed by its existing hash.
+	 * old record has to be addressed by its existing hash. The member has the
+	 * hash of the new address from then on.
 	 */
 	public function update_contact( string $contact_id, array $fields ): void {
 		$path = sprintf( '/lists/%s/members/%s', rawurlencode( $this->audience() ), rawurlencode( $contact_id ) );
 
-		$this->http()->patch( $path, $this->to_payload( $fields ) );
+		unset( $this->moved[ $contact_id ] );
+
+		$id = $this->http()->patch( $path, $this->to_payload( $fields ) )->path( 'id' );
+
+		if ( is_string( $id ) && '' !== $id && $id !== $contact_id ) {
+			$this->moved[ $contact_id ] = $id;
+		}
+	}
+
+	public function moved_to( string $contact_id ): ?string {
+		return $this->moved[ $contact_id ] ?? null;
 	}
 
 	public function load_contact( string $contact_id ): array {

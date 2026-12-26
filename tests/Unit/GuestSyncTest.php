@@ -24,6 +24,7 @@ final class GuestSyncTest extends TestCase {
 		Functions\when( 'get_option' )->justReturn( array() );
 		Functions\when( 'apply_filters' )->returnArg( 2 );
 		Functions\when( 'do_action' )->justReturn( null );
+		Functions\when( 'get_userdata' )->justReturn( false );
 		Functions\when( 'get_user_by' )->justReturn( false );
 	}
 

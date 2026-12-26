@@ -75,6 +75,41 @@ final class HttpClientTest extends TestCase {
 		$this->assertSame( '42', $response->path( 'contact.id' ) );
 	}
 
+	/** @return array<string, array{0: string}> */
+	public function addresses(): array {
+		return array(
+			'plus'                      => array( 'ann+news@example.com' ),
+			'another address, encoded'  => array( 'ann%40example.com#@evil.example' ),
+			'another value for a query' => array( 'x&email=ann%40example.com&y=@evil.example' ),
+		);
+	}
+
+	/** @dataProvider addresses */
+	public function test_a_lookup_asks_for_the_whole_address( string $email ): void {
+		$this->stub_responses( array() );
+
+		$this->client()->get(
+			'/contacts',
+			array(
+				'email'  => $email,
+				'cursor' => null,
+				'status' => 'all',
+			)
+		);
+
+		$this->assertNull( parse_url( $this->requests[0]['url'], PHP_URL_FRAGMENT ) );
+
+		parse_str( (string) parse_url( $this->requests[0]['url'], PHP_URL_QUERY ), $query );
+
+		$this->assertSame(
+			array(
+				'email'  => $email,
+				'status' => 'all',
+			),
+			$query
+		);
+	}
+
 	public function test_it_retries_a_server_error_then_succeeds(): void {
 		$this->stub_responses(
 			array(
@@ -205,6 +240,39 @@ final class HttpClientTest extends TestCase {
 		$this->expectException( CircuitOpenException::class );
 
 		$client->get( '/contacts' );
+	}
+
+	/** @return array<string, array{0: int, 1: string, 2: bool}> Status, body, and whether it counts as a failure. */
+	public function refused_updates(): array {
+		return array(
+			'ActiveCampaign' => array( 422, '{"errors":[{"title":"Email address already exists in the system","code":"duplicate"}]}', false ),
+			'Kit'            => array( 422, '{"errors":["Email address has already been taken"]}', false ),
+			'Mailchimp'      => array( 400, '{"title":"Member Exists","detail":"jane@example.com is already a list member."}', false ),
+			'another reason' => array( 422, '{"errors":["First name is too long"]}', true ),
+			'an outage'      => array( 500, '{"message":"Already restarting"}', true ),
+		);
+	}
+
+	/** @dataProvider refused_updates */
+	public function test_an_address_that_another_contact_has_is_not_a_failure_of_the_crm( int $status, string $body, bool $counts ): void {
+		$this->stub_responses(
+			array_fill(
+				0,
+				3,
+				array(
+					'response' => array( 'code' => $status ),
+					'body'     => $body,
+					'headers'  => array(),
+				)
+			)
+		);
+
+		try {
+			$this->client()->put( '/contacts/42', array( 'email' => 'jane@example.com' ) );
+			$this->fail( 'Expected an exception.' );
+		} catch ( ApiException $e ) {
+			$this->assertSame( $counts, isset( $this->transients['switchyard_circuit_test'] ) );
+		}
 	}
 
 	public function test_a_success_resets_the_failure_count(): void {

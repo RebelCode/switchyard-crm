@@ -83,14 +83,35 @@ final class UserPanel {
 
 		echo '<tr><th scope="row">' . esc_html__( 'Actions', 'switchyard-crm' ) . '</th><td>';
 
-		foreach (
-			array(
-				'push'    => __( 'Push to CRM', 'switchyard-crm' ),
-				'pull'    => __( 'Pull from CRM', 'switchyard-crm' ),
-				'refresh' => __( 'Refresh tags', 'switchyard-crm' ),
-			) as $do => $label
-		) {
-			printf( '<a href="%s" class="button">%s</a> ', esc_url( $this->url( $user->ID, $do ) ), esc_html( $label ) );
+		$actions = array(
+			'push'    => __( 'Push to CRM', 'switchyard-crm' ),
+			'pull'    => __( 'Pull from CRM', 'switchyard-crm' ),
+			'refresh' => __( 'Refresh tags', 'switchyard-crm' ),
+		);
+
+		$needs_confirming = ! $this->resolver->email_confirmed( $user->ID );
+
+		if ( $needs_confirming ) {
+			$actions['confirm'] = __( 'Confirm email', 'switchyard-crm' );
+		}
+
+		foreach ( $actions as $do => $label ) {
+			$url = $this->url( $user->ID, $do );
+
+			// Ties the confirmation to the address on this screen.
+			if ( 'confirm' === $do ) {
+				$url = add_query_arg( array( 'address' => ContactResolver::email_hash( $user->user_email ) ), $url );
+			}
+
+			printf( '<a href="%s" class="button">%s</a> ', esc_url( $url ), esc_html( $label ) );
+		}
+
+		if ( $needs_confirming ) {
+			$reason = null === $contact_id
+				? __( 'This user has not confirmed their email address yet, so they are not linked to a contact that already has it.', 'switchyard-crm' )
+				: __( 'This user has not confirmed their email address yet, so it is not sent to their CRM contact.', 'switchyard-crm' );
+
+			echo '<p class="description">' . esc_html( $reason . ' ' . __( 'Resetting their password by email confirms it. Use Confirm email only if you know the address is theirs.', 'switchyard-crm' ) ) . '</p>';
 		}
 
 		echo '</td></tr></tbody></table>';
@@ -126,6 +147,9 @@ final class UserPanel {
 		} elseif ( 'refresh' === $do ) {
 			$this->tags->load_tags( $user_id );
 			$done = 'refreshed';
+		} elseif ( 'confirm' === $do ) {
+			$address = isset( $_GET['address'] ) ? sanitize_key( wp_unslash( $_GET['address'] ) ) : '';
+			$done    = $this->sync->confirm_email( $user_id, $address ) ? 'confirmed' : 'changed';
 		}
 
 		wp_safe_redirect( add_query_arg( 'switchyard_user', $done, get_edit_user_link( $user_id ) ) );
@@ -140,6 +164,8 @@ final class UserPanel {
 			'pushed'    => array( 'success', __( 'User pushed to the CRM.', 'switchyard-crm' ) ),
 			'pulled'    => array( 'success', __( 'User updated from the CRM.', 'switchyard-crm' ) ),
 			'refreshed' => array( 'success', __( 'Tags refreshed from the CRM.', 'switchyard-crm' ) ),
+			'confirmed' => array( 'success', __( 'Email confirmed. The user and their CRM contact will be updated shortly.', 'switchyard-crm' ) ),
+			'changed'   => array( 'error', __( 'The email address has changed since you opened the page, so it was not confirmed. Check the new address and try again.', 'switchyard-crm' ) ),
 			'failed'    => array( 'error', __( 'Nothing was sent to the CRM. Check the Logs tab for the reason.', 'switchyard-crm' ) ),
 		);
 

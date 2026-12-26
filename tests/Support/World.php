@@ -10,6 +10,7 @@ use Switchyard\Crm\Contracts\Provider;
 use Switchyard\Crm\Http\Client;
 use Switchyard\Crm\ProviderRegistry;
 use Switchyard\Features;
+use Switchyard\Integration\Ecommerce\PurchaseTags;
 use Switchyard\Logger\Logger;
 use Switchyard\Settings;
 use Switchyard\Sync\ContactResolver;
@@ -30,6 +31,7 @@ final class World {
 	public UserSync $users;
 	public GuestSync $guests;
 	public Features $features;
+	public PurchaseTags $purchases;
 
 	/** @var Logger&MockObject */
 	public $logger;
@@ -39,9 +41,7 @@ final class World {
 		$this->logger   = $logger;
 		$this->settings = new Settings();
 		$this->registry = new ProviderRegistry( new Client( $logger ), $this->settings, $logger );
-		$active         = new ReflectionProperty( $this->registry, 'active' );
-		$active->setAccessible( true );
-		$active->setValue( $this->registry, $provider );
+		$this->connect( $provider );
 
 		$this->resolver = new ContactResolver( $this->registry, $logger );
 		$this->fields   = new FieldMap();
@@ -50,5 +50,13 @@ final class World {
 		$this->users    = new UserSync( $this->registry, $this->resolver, $this->fields, $this->tags, $this->queue, $this->settings, $logger );
 		$this->guests   = new GuestSync( $this->registry, $this->resolver, $this->fields, $this->settings, $logger );
 		$this->features = new Features();
+
+		$this->purchases = new PurchaseTags( $this->resolver, $this->tags, $logger );
+	}
+
+	public function connect( Provider $provider ): void {
+		$active = new ReflectionProperty( $this->registry, 'active' );
+		$active->setAccessible( true );
+		$active->setValue( $this->registry, $provider );
 	}
 }

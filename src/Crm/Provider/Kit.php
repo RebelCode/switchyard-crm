@@ -9,6 +9,7 @@ use Switchyard\Crm\Contracts\SupportsTags;
 use Switchyard\Crm\Contracts\SupportsWebhooks;
 use Switchyard\Crm\Exception\ConnectionException;
 use Switchyard\Crm\Exception\CrmException;
+use Switchyard\Crm\Exception\NotFoundException;
 use Switchyard\Webhook\Payload;
 use WP_REST_Request;
 
@@ -61,8 +62,17 @@ final class Kit extends AbstractProvider implements SupportsTags, SupportsWebhoo
 		}
 	}
 
+	/**
+	 * Kit leaves out people who have unsubscribed unless it is asked for everyone.
+	 */
 	public function get_contact_id( string $email ): ?string {
-		$response = $this->http()->get( '/subscribers', array( 'email_address' => $email ) );
+		$response = $this->http()->get(
+			'/subscribers',
+			array(
+				'email_address' => $email,
+				'status'        => 'all',
+			)
+		);
 
 		$id = $response->path( 'subscribers.0.id' );
 
@@ -81,8 +91,22 @@ final class Kit extends AbstractProvider implements SupportsTags, SupportsWebhoo
 		return (string) $id;
 	}
 
+	/**
+	 * Kit refuses an update without an address, so one that leaves it out sends
+	 * the address the subscriber already has.
+	 */
 	public function update_contact( string $contact_id, array $fields ): void {
-		$this->http()->put( '/subscribers/' . rawurlencode( $contact_id ), $this->to_payload( $fields ) );
+		$payload = $this->to_payload( $fields );
+
+		if ( empty( $payload['email_address'] ) ) {
+			$payload['email_address'] = $this->load_contact( $contact_id )['email_address'] ?? '';
+
+			if ( '' === $payload['email_address'] ) {
+				throw new CrmException( esc_html__( 'Kit did not return the email address of this subscriber.', 'switchyard-crm' ) );
+			}
+		}
+
+		$this->http()->put( '/subscribers/' . rawurlencode( $contact_id ), $payload );
 	}
 
 	public function load_contact( string $contact_id ): array {
@@ -217,11 +241,25 @@ final class Kit extends AbstractProvider implements SupportsTags, SupportsWebhoo
 		}
 	}
 
+	/**
+	 * A 404 is for one tag, which is gone or which they never had, unless every
+	 * tag gets one: then the subscriber can be what is missing.
+	 */
 	public function remove_tags( string $contact_id, array $tag_ids ): void {
+		$missing = 0;
+
 		foreach ( $tag_ids as $tag_id ) {
-			$this->http()->delete(
-				sprintf( '/tags/%s/subscribers/%s', rawurlencode( $tag_id ), rawurlencode( $contact_id ) )
-			);
+			try {
+				$this->http()->delete(
+					sprintf( '/tags/%s/subscribers/%s', rawurlencode( $tag_id ), rawurlencode( $contact_id ) )
+				);
+			} catch ( NotFoundException $exception ) {
+				++$missing;
+			}
+		}
+
+		if ( $missing > 0 && count( $tag_ids ) === $missing ) {
+			$this->load_contact( $contact_id );
 		}
 	}
 
