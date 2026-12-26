@@ -55,6 +55,8 @@ final class PurchaseTags {
 		$purchase = $store->purchase( $order_id );
 
 		if ( null !== $purchase && $this->resolver->claim_created( $contact_id, $purchase->user_id ) ) {
+			// Another job can have tagged the order in the meantime.
+			$purchase          = $store->purchase( $order_id ) ?? $purchase;
 			$record            = $this->record( $purchase );
 			$record['created'] = $contact_id;
 

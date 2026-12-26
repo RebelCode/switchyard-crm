@@ -288,9 +288,9 @@ final class WooCommerce extends AbstractIntegration implements OrderStore {
 
 		// Field values for a guest come straight off the order, because there is
 		// no user record to read them from. A push with nothing to send names no
-		// contact, though there may be one.
+		// contact, though there may be one from when they signed up.
 		$contact_id = $user_id > 0
-			? $this->sync->push( $user_id, $this->billing_overrides( $order ) ) ?? $this->resolver->writable_contact( $user_id )
+			? $this->sync->push( $user_id, $this->billing_overrides( $order ) ) ?? $this->resolver->cached_id( $user_id ) ?? $this->resolver->provisional_id( $user_id )
 			: $this->guests->push( $order->get_billing_email(), $this->guest_fields( $order ) );
 
 		if ( null !== $contact_id ) {
