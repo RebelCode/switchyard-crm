@@ -7,8 +7,10 @@ namespace Switchyard\Tests\Support;
 use Switchyard\Crm\Contracts\Provider;
 use Switchyard\Crm\Contracts\SupportsTags;
 use Switchyard\Crm\Contracts\SupportsWebhooks;
+use Switchyard\Crm\Exception\ApiException;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\Exception\NotFoundException;
+use Switchyard\Crm\Exception\RateLimitException;
 use Switchyard\Webhook\Payload;
 use WP_REST_Request;
 
@@ -90,8 +92,26 @@ final class FakeCrm implements Provider, SupportsTags, SupportsWebhooks {
 		return $id;
 	}
 
+	/** Answers the next update with a rate limit. */
+	public bool $limited = false;
+
 	public function update_contact( string $contact_id, array $fields ): void {
 		$this->find( $contact_id );
+
+		if ( $this->limited ) {
+			$this->limited = false;
+
+			throw new RateLimitException( 'Slow down.' );
+		}
+
+		// The address is what a contact is found by, and no two can have the same.
+		if ( isset( $fields['email'] ) ) {
+			if ( ( $this->contacts[ $fields['email'] ] ?? $contact_id ) !== $contact_id ) {
+				throw new ApiException( 'Another contact has this address.' );
+			}
+
+			$this->contacts = array_merge( array_diff( $this->contacts, array( $contact_id ) ), array( $fields['email'] => $contact_id ) );
+		}
 
 		$this->records[ $contact_id ] = $fields;
 	}

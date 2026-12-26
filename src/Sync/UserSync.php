@@ -4,6 +4,8 @@ declare( strict_types=1 );
 
 namespace Switchyard\Sync;
 
+use Switchyard\Crm\Contracts\Provider;
+use Switchyard\Crm\Exception\ApiException;
 use Switchyard\Crm\Exception\CircuitOpenException;
 use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Crm\Exception\RateLimitException;
@@ -110,6 +112,8 @@ final class UserSync {
 	 * @param string|null $email_hash Only confirm this address, as hashed by ContactResolver::email_hash().
 	 */
 	public function confirm_email( int $user_id, ?string $email_hash = null ): bool {
+		$known = $this->resolver->email_confirmed( $user_id );
+
 		if ( ! $this->resolver->confirm_email( $user_id, $email_hash ) ) {
 			$this->logger->notice(
 				'This email was not confirmed, because it is missing or has changed since it was reviewed.',
@@ -121,6 +125,9 @@ final class UserSync {
 
 		if ( null === $this->resolver->cached_id( $user_id ) ) {
 			$this->queue->dispatch( 'switchyard_refresh_user_tags', array( $user_id ) );
+		} elseif ( ! $known ) {
+			// push() has kept the address from their contact until now.
+			$this->queue->dispatch( self::HOOK_PUSH, array( $user_id, array() ) );
 		}
 
 		/**
@@ -201,13 +208,15 @@ final class UserSync {
 		}
 
 		// The cached contact ID stays: it identifies the same CRM contact after
-		// an email change, and the push below sends the new address to it.
+		// an email change. The new address is sent to it once it is confirmed.
 		if ( $old_data instanceof WP_User ) {
 			$user = get_userdata( $user_id );
 
 			if ( $user instanceof WP_User && $user->user_email !== $old_data->user_email ) {
 				$this->logger->info(
-					'Email changed, so the next push sends the new address to the same CRM contact.',
+					$this->resolver->email_confirmed( $user_id )
+						? 'Email changed, so the next push sends the new address to the same CRM contact.'
+						: 'Email changed, so the new address is sent to the same CRM contact once it is confirmed.',
 					array( 'user_id' => $user_id )
 				);
 			}
@@ -276,7 +285,12 @@ final class UserSync {
 		try {
 			$payload    = $this->fields->to_crm( $user_id, $overrides );
 			$contact_id = $this->resolver->resolve( $user_id );
-			$confirmed  = $this->resolver->email_confirmed( $user_id );
+			$confirmed  = $this->resolver->email_confirmed( $user_id, $user->user_email );
+			$has_fields = ! empty( $payload );
+
+			// Any other contact than a linked one was found by this address, or is
+			// about to be created with it.
+			$payload = $this->fields->limit_email( $payload, $user->user_email, $confirmed || null === $contact_id );
 
 			if ( null === $contact_id && ! $confirmed ) {
 				$contact_id = $this->resolver->provisional_id( $user_id );
@@ -320,10 +334,10 @@ final class UserSync {
 				do_action( 'switchyard_contact_created', $user_id, $contact_id );
 			} else {
 				if ( empty( $payload ) ) {
-					return null;
+					return $has_fields ? $contact_id : null;
 				}
 
-				$provider->update_contact( $contact_id, $payload );
+				$this->update( $provider, $user, $contact_id, $payload );
 
 				do_action( 'switchyard_contact_updated', $user_id, $contact_id );
 			}
@@ -365,6 +379,38 @@ final class UserSync {
 			return null;
 		} finally {
 			unset( $this->in_flight[ $user_id ] );
+		}
+	}
+
+	/**
+	 * While an address waits to be confirmed, an order or a form can create another
+	 * contact with it. Most CRMs then refuse the whole update, so the other fields
+	 * go without it.
+	 *
+	 * @param array<string, mixed> $payload
+	 * @throws ApiException When the CRM refuses the update for another reason.
+	 */
+	private function update( Provider $provider, WP_User $user, string $contact_id, array $payload ): void {
+		try {
+			$provider->update_contact( $contact_id, $payload );
+		} catch ( ApiException $e ) {
+			$rest = $this->fields->limit_email( $payload, $user->user_email, false );
+
+			if ( $rest === $payload || in_array( $this->resolver->lookup( $user->user_email ), array( null, $contact_id ), true ) ) {
+				throw $e;
+			}
+
+			$this->logger->error(
+				'Another contact in the CRM already has the email address of this user, so their own contact keeps its old one. Merge the two in the CRM.',
+				array(
+					'user_id'    => $user->ID,
+					'contact_id' => $contact_id,
+				)
+			);
+
+			if ( ! empty( $rest ) ) {
+				$provider->update_contact( $contact_id, $rest );
+			}
 		}
 	}
 
@@ -493,7 +539,7 @@ final class UserSync {
 	 * @param array<string, mixed> $data
 	 */
 	private function find_email( array $data ): ?string {
-		foreach ( array( 'email', 'Email', 'email_address' ) as $key ) {
+		foreach ( FieldMap::EMAIL_FIELDS as $key ) {
 			if ( isset( $data[ $key ] ) && is_string( $data[ $key ] ) && is_email( $data[ $key ] ) ) {
 				return $data[ $key ];
 			}

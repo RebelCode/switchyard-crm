@@ -102,11 +102,17 @@ final class ContactResolver {
 	 * An account is no proof on its own: many sites let visitors pick a password
 	 * at sign-up. Only a hash is kept, and it stops matching when the address
 	 * changes.
+	 *
+	 * @param string|null $email The address to ask about, when that has to be the one the user has now.
 	 */
-	public function email_confirmed( int $user_id ): bool {
+	public function email_confirmed( int $user_id, ?string $email = null ): bool {
 		$user = get_userdata( $user_id );
 
 		if ( ! $user instanceof WP_User || '' === $user->user_email ) {
+			return false;
+		}
+
+		if ( null !== $email && ! hash_equals( self::email_hash( $user->user_email ), self::email_hash( $email ) ) ) {
 			return false;
 		}
 

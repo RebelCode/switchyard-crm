@@ -70,6 +70,8 @@ final class GuestSync {
 			return null;
 		}
 
+		$fields = $this->field_map->limit_email( $fields, $email, true );
+
 		// If the email belongs to a real user, treat it as that user so the
 		// contact mapping and tag cache stay correct.
 		$user_id = $this->resolver->user_for_email( $email );

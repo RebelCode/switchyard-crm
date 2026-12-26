@@ -89,7 +89,7 @@ final class UserPanel {
 			'refresh' => __( 'Refresh tags', 'switchyard-crm' ),
 		);
 
-		$needs_confirming = null === $contact_id && ! $this->resolver->email_confirmed( $user->ID );
+		$needs_confirming = ! $this->resolver->email_confirmed( $user->ID );
 
 		if ( $needs_confirming ) {
 			$actions['confirm'] = __( 'Confirm email', 'switchyard-crm' );
@@ -107,7 +107,11 @@ final class UserPanel {
 		}
 
 		if ( $needs_confirming ) {
-			echo '<p class="description">' . esc_html__( 'This user has not confirmed their email address yet, so they are not linked to a contact that already has it. Resetting their password by email confirms it. Use Confirm email only if you know the address is theirs.', 'switchyard-crm' ) . '</p>';
+			$reason = null === $contact_id
+				? __( 'This user has not confirmed their email address yet, so they are not linked to a contact that already has it.', 'switchyard-crm' )
+				: __( 'This user has not confirmed their email address yet, so it is not sent to their CRM contact.', 'switchyard-crm' );
+
+			echo '<p class="description">' . esc_html( $reason . ' ' . __( 'Resetting their password by email confirms it. Use Confirm email only if you know the address is theirs.', 'switchyard-crm' ) ) . '</p>';
 		}
 
 		echo '</td></tr></tbody></table>';
@@ -160,7 +164,7 @@ final class UserPanel {
 			'pushed'    => array( 'success', __( 'User pushed to the CRM.', 'switchyard-crm' ) ),
 			'pulled'    => array( 'success', __( 'User updated from the CRM.', 'switchyard-crm' ) ),
 			'refreshed' => array( 'success', __( 'Tags refreshed from the CRM.', 'switchyard-crm' ) ),
-			'confirmed' => array( 'success', __( 'Email confirmed. The user will be linked to their CRM contact shortly.', 'switchyard-crm' ) ),
+			'confirmed' => array( 'success', __( 'Email confirmed. The user and their CRM contact will be updated shortly.', 'switchyard-crm' ) ),
 			'changed'   => array( 'error', __( 'The email address has changed since you opened the page, so it was not confirmed. Check the new address and try again.', 'switchyard-crm' ) ),
 			'failed'    => array( 'error', __( 'Nothing was sent to the CRM. Check the Logs tab for the reason.', 'switchyard-crm' ) ),
 		);

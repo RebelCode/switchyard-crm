@@ -45,6 +45,12 @@ are written to it straight away, and tags and fields set in the CRM reach the
 user once their address is confirmed. Users who were linked by an earlier
 version stay linked.
 
+When a linked user changes their email address, the new one is sent to their
+contact once it is confirmed in one of these ways. Until then the contact keeps
+its address and the other mapped fields still sync. The same goes for an address
+changed by an administrator, or through the link WordPress sends to a new
+address: use Confirm email on the user's profile afterwards.
+
 To confirm an address yourself, use Confirm email on the user's profile. Tools
 has the same action for every current user, which suits a site whose users
 registered before the CRM was connected. On a network, this confirms the address
