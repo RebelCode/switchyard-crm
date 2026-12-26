@@ -2,9 +2,9 @@
 Contributors: jeangalea
 Tags: crm, marketing automation, integration, sync, content restriction
 Requires at least: 6.8
-Tested up to: 7.0
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.2.0
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -98,9 +98,16 @@ Yes. `switchyard_apply_tags()`, `switchyard_remove_tags()`, `switchyard_has_tag(
 
 Every synced WooCommerce or EDD order fires `switchyard_order_synced` with a normalised order object carrying line items, totals, currency and the customer user ID. Hook it to push orders wherever you want.
 
+== Upgrade Notice ==
+
+= 1.2.0 =
+Security update for how users are matched to CRM contacts. Please update as soon as you can.
+
 == Changelog ==
 
-= Unreleased =
+= 1.2.0 =
+* Security: a user is only linked to an existing CRM contact, and gets the tags on it, once they have confirmed that the email address is theirs. Resetting a password confirms it, as do the activation link of a network and the verification link of WooCommerce. An administrator can confirm it too.
+* Security: email addresses are encoded in every CRM lookup, so each address only finds its own contact. This also finds contacts whose address has a plus sign.
 * New: settings for registration tags, WooCommerce and EDD purchase, status and refund tags, and per-form field mapping on the Integrations tab.
 * New: block visibility for every block, and access rule fields on term edit screens and menu items.
 * New: CRM panel and sync buttons on the user profile, and a Sync to CRM row action in the users list.

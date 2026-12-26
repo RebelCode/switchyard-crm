@@ -35,7 +35,7 @@ Everything is logged with credentials redacted, so a support conversation starts
 ## Installing
 
 ```bash
-git clone https://github.com/jgalea/switchyard-crm.git wp-content/plugins/switchyard-crm
+git clone https://github.com/RebelCode/switchyard-crm.git wp-content/plugins/switchyard-crm
 cd wp-content/plugins/switchyard-crm
 composer install --no-dev
 ```
