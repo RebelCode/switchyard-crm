@@ -41,6 +41,7 @@ final class AdminPages {
 
 	public function register_hooks(): void {
 		add_action( 'admin_menu', array( $this, 'register_menu' ) );
+		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue' ) );
 		add_action( 'admin_post_switchyard_save', array( $this, 'handle_save' ) );
 		add_action( 'admin_post_switchyard_action', array( $this, 'handle_action' ) );
 	}
@@ -55,6 +56,12 @@ final class AdminPages {
 			'dashicons-randomize',
 			81
 		);
+	}
+
+	public function enqueue( string $hook ): void {
+		if ( 'toplevel_page_' . self::SLUG === $hook ) {
+			wp_enqueue_style( 'switchyard-admin', SWITCHYARD_URL . 'assets/admin.css', array(), SWITCHYARD_VERSION );
+		}
 	}
 
 	private function current_tab(): string {
@@ -81,7 +88,7 @@ final class AdminPages {
 			'tools'        => __( 'Tools', 'switchyard-crm' ),
 		);
 
-		echo '<div class="wrap"><h1>' . esc_html__( 'Switchyard CRM', 'switchyard-crm' ) . '</h1>';
+		echo '<div class="wrap switchyard-wrap"><h1>' . esc_html__( 'Switchyard CRM', 'switchyard-crm' ) . '</h1>';
 
 		$this->render_notices();
 
@@ -340,7 +347,7 @@ final class AdminPages {
 
 		$map = $this->fields->all();
 
-		echo '<table class="widefat striped"><thead><tr>';
+		echo '<table class="widefat striped switchyard-map"><thead><tr>';
 		echo '<th>' . esc_html__( 'WordPress field', 'switchyard-crm' ) . '</th>';
 		echo '<th>' . esc_html__( 'CRM field', 'switchyard-crm' ) . '</th>';
 		echo '<th>' . esc_html__( 'Sync', 'switchyard-crm' ) . '</th>';
@@ -614,7 +621,7 @@ final class AdminPages {
 		submit_button( __( 'Filter', 'switchyard-crm' ), 'secondary', '', false );
 		echo '</form>';
 
-		echo '<table class="widefat striped"><thead><tr>';
+		echo '<table class="widefat striped switchyard-logs"><thead><tr>';
 		echo '<th>' . esc_html__( 'Time', 'switchyard-crm' ) . '</th>';
 		echo '<th>' . esc_html__( 'Level', 'switchyard-crm' ) . '</th>';
 		echo '<th>' . esc_html__( 'Source', 'switchyard-crm' ) . '</th>';
@@ -627,14 +634,14 @@ final class AdminPages {
 
 		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
 			echo '<tr>';
-			printf( '<td>%s</td>', esc_html( (string) $row->created_at ) );
+			printf( '<td>%s</td>', esc_html( get_date_from_gmt( (string) $row->created_at ) ) );
 			printf( '<td>%s</td>', esc_html( (string) $row->level ) );
 			printf( '<td>%s</td>', esc_html( (string) $row->source ) );
 			printf(
 				'<td>%s%s</td>',
 				esc_html( (string) $row->message ),
 				$row->context
-					? '<details><summary>' . esc_html__( 'Context', 'switchyard-crm' ) . '</summary><pre style="white-space:pre-wrap;">' . esc_html( (string) $row->context ) . '</pre></details>'
+					? '<details><summary>' . esc_html__( 'Context', 'switchyard-crm' ) . '</summary><pre>' . esc_html( (string) $row->context ) . '</pre></details>'
 					: ''
 			);
 			echo '</tr>';
