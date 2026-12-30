@@ -270,7 +270,8 @@ final class Plugin {
 			PostMetaBox::class,
 			static fn ( Container $c ): PostMetaBox => new PostMetaBox(
 				$c->get( Rules::class ),
-				$c->get( TagEngine::class )
+				$c->get( TagEngine::class ),
+				$c->get( TagPicker::class )
 			)
 		);
 	}
@@ -300,6 +301,7 @@ final class Plugin {
 		if ( is_admin() ) {
 			$this->get( AdminPages::class )->register_hooks();
 			$this->get( PostMetaBox::class )->register_hooks();
+			$this->get( TagPicker::class )->register_hooks();
 			$this->get( RuleFields::class )->register_hooks();
 			$this->get( UserPanel::class )->register_hooks();
 		}

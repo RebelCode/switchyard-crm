@@ -7,6 +7,7 @@ namespace Switchyard\Tests\Unit;
 use Brain\Monkey\Functions;
 use Switchyard\Access\Rules;
 use Switchyard\Admin\PostMetaBox;
+use Switchyard\Admin\TagPicker;
 use Switchyard\Crm\Contracts\Provider;
 use Switchyard\Crm\Contracts\SupportsTags;
 use Switchyard\Crm\Exception\ApiException;
@@ -117,7 +118,7 @@ final class PostMetaBoxTest extends TestCase {
 
 		$tags = new TagEngine( $registry, new ContactResolver( $registry, $logger ), $settings, $logger );
 
-		return new PostMetaBox( new Rules( $tags ), $tags );
+		return new PostMetaBox( new Rules( $tags ), $tags, new TagPicker( $tags ) );
 	}
 
 	private function post(): WP_Post {

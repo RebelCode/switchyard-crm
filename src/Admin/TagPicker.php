@@ -8,7 +8,7 @@ use Switchyard\Crm\Exception\CrmException;
 use Switchyard\Sync\TagEngine;
 
 /**
- * The CRM's tags as a labelled multi-select, shared by every screen that picks tags.
+ * The CRM's tags as a searchable checklist, shared by every screen that picks tags.
  */
 final class TagPicker {
 
@@ -16,8 +16,25 @@ final class TagPicker {
 	public function __construct( TagEngine $tags ) {
 		$this->tags = $tags;
 	}
+	private const SEARCH_FROM = 9;
+
+	public function register_hooks(): void {
+		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue' ) );
+	}
+
+	public function enqueue( string $hook ): void {
+		$screens = array( 'toplevel_page_switchyard-crm', 'post.php', 'post-new.php', 'term.php', 'edit-tags.php', 'nav-menus.php' );
+
+		if ( ! in_array( $hook, $screens, true ) ) {
+			return;
+		}
+
+		wp_enqueue_style( 'switchyard-tag-picker', SWITCHYARD_URL . 'assets/tag-picker.css', array(), SWITCHYARD_VERSION );
+		wp_enqueue_script( 'switchyard-tag-picker', SWITCHYARD_URL . 'assets/tag-picker.js', array(), SWITCHYARD_VERSION, true );
+	}
+
 	/**
-	 * @return array<string, string>|null Tag ID => label, or null when the CRM has no tags to list or could not be reached.
+	 * @return array<string, string>|null Tag ID => label, or null when no CRM with tags is connected or it could not be reached.
 	 */
 	public function choices(): ?array {
 		$adapter = $this->tags->adapter();
@@ -52,19 +69,38 @@ final class TagPicker {
 			}
 		}
 
-		printf( '<label for="%s" class="screen-reader-text">%s</label>', esc_attr( $id ), esc_html( $label ) );
-		printf( '<select id="%s" name="%s[]" multiple size="6" class="switchyard-tags">', esc_attr( $id ), esc_attr( $name ) );
+		if ( array() === $choices ) {
+			echo '<p class="description">' . esc_html__( 'Your CRM has no tags or lists yet.', 'switchyard-crm' ) . '</p>';
+
+			return;
+		}
+
+		echo '<div class="switchyard-tags">';
+
+		if ( count( $choices ) >= self::SEARCH_FROM ) {
+			printf( '<label for="%s" class="screen-reader-text">%s</label>', esc_attr( $id ), esc_html__( 'Search', 'switchyard-crm' ) );
+			printf( '<input type="search" id="%s" class="switchyard-tags-search" placeholder="%s" autocomplete="off">', esc_attr( $id ), esc_attr__( 'Search', 'switchyard-crm' ) );
+		}
+
+		printf( '<ul class="switchyard-tags-list" role="group" aria-label="%s">', esc_attr( $label ) );
+
+		$index = 0;
 
 		foreach ( $choices as $tag => $tag_label ) {
+			// Numbered, because the menus screen keeps only the last of repeated "[]" names.
 			printf(
-				'<option value="%s" %s>%s</option>',
+				'<li><label><input type="checkbox" name="%s[%d]" value="%s" %s> <span>%s</span></label></li>',
+				esc_attr( $name ),
+				absint( $index++ ),
 				esc_attr( (string) $tag ),
-				selected( in_array( (string) $tag, $selected, true ), true, false ),
+				checked( in_array( (string) $tag, $selected, true ), true, false ),
 				esc_html( $tag_label )
 			);
 		}
 
-		echo '</select>';
+		echo '</ul>';
+		echo '<p class="description switchyard-tags-none" hidden>' . esc_html__( 'No matches.', 'switchyard-crm' ) . '</p>';
+		echo '</div>';
 	}
 
 	/**

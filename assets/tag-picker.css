@@ -1,0 +1,49 @@
+.switchyard-tags {
+	max-width: 400px;
+}
+
+.switchyard-tags-search {
+	box-sizing: border-box;
+	width: 100%;
+}
+
+.switchyard-tags ul.switchyard-tags-list {
+	box-sizing: border-box;
+	max-height: 200px;
+	margin: 4px 0 0;
+	padding: 4px 8px;
+	overflow-y: auto;
+	list-style: none;
+	background: #fff;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+}
+
+.switchyard-tags .switchyard-tags-list li {
+	margin: 0;
+}
+
+.switchyard-tags .switchyard-tags-list label {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	padding: 3px 0;
+	line-height: 20px;
+	overflow-wrap: anywhere;
+}
+
+.switchyard-tags .switchyard-tags-list input[type="checkbox"] {
+	flex: none;
+	margin: 2px 0 0;
+}
+
+@media screen and (max-width: 782px) {
+	.switchyard-tags .switchyard-tags-list label {
+		padding: 6px 0;
+		line-height: 24px;
+	}
+
+	.switchyard-tags .switchyard-tags-list input[type="checkbox"] {
+		margin-top: 0;
+	}
+}

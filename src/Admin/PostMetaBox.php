@@ -20,9 +20,11 @@ final class PostMetaBox {
 
 	private Rules $rules;
 	private TagEngine $tags;
-	public function __construct( Rules $rules, TagEngine $tags ) {
-		$this->rules = $rules;
-		$this->tags  = $tags;
+	private TagPicker $picker;
+	public function __construct( Rules $rules, TagEngine $tags, TagPicker $picker ) {
+		$this->rules  = $rules;
+		$this->tags   = $tags;
+		$this->picker = $picker;
 	}
 	public function register_hooks(): void {
 		add_action( 'add_meta_boxes', array( $this, 'add' ) );
@@ -64,26 +66,6 @@ final class PostMetaBox {
 		}
 
 		return $choices;
-	}
-
-	/**
-	 * @param array<string, string> $choices
-	 * @param list<string>          $stored
-	 */
-	private function render_tag_select( string $name, string $label, array $choices, array $stored ): void {
-		printf( '<label for="%1$s" class="screen-reader-text">%2$s</label>', esc_attr( $name ), esc_html( $label ) );
-		printf( '<select id="%1$s" name="%1$s[]" multiple size="8" style="width:100%%;">', esc_attr( $name ) );
-
-		foreach ( $choices as $id => $label ) {
-			printf(
-				'<option value="%s" %s>%s</option>',
-				esc_attr( (string) $id ),
-				in_array( (string) $id, $stored, true ) ? 'selected' : '',
-				esc_html( $label )
-			);
-		}
-
-		echo '</select>';
 	}
 
 	private function render_tags_unavailable(): void {
@@ -138,7 +120,7 @@ final class PostMetaBox {
 
 		printf( '<p><strong>%s</strong></p>', esc_html( $adapter->label() ) );
 
-		$this->render_tag_select( 'switchyard_purchase_tags', __( 'Purchase tags', 'switchyard-crm' ), $choices, $stored );
+		$this->picker->render( 'switchyard_purchase_tags', 'switchyard_purchase_tags', __( 'Purchase tags', 'switchyard-crm' ), $choices, $stored );
 
 		echo '<p class="description">' . esc_html__( 'Applied to the customer when they buy this. Separate from the access tags above.', 'switchyard-crm' ) . '</p>';
 	}
@@ -211,7 +193,7 @@ final class PostMetaBox {
 
 		echo '<input type="hidden" name="switchyard_tags_present" value="1">';
 
-		$this->render_tag_select( 'switchyard_tags', __( 'Access tags', 'switchyard-crm' ), $choices, $stored );
+		$this->picker->render( 'switchyard_tags', 'switchyard_tags', __( 'Access tags', 'switchyard-crm' ), $choices, $stored );
 
 		echo '<p><label>' . esc_html__( 'Requires', 'switchyard-crm' ) . ' ';
 		echo '<select name="switchyard_match">';
