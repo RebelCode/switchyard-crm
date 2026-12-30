@@ -4,7 +4,7 @@ Tags: crm, marketing automation, integration, sync, content restriction
 Requires at least: 6.8
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -100,10 +100,20 @@ Every synced WooCommerce or EDD order fires `switchyard_order_synced` with a nor
 
 == Upgrade Notice ==
 
+= 1.3.0 =
+Pick tags from a searchable checklist, and map FluentCRM custom fields.
+
 = 1.2.0 =
 Security update for how users are matched to CRM contacts. Please update as soon as you can.
 
 == Changelog ==
+
+= 1.3.0 =
+* New: pick tags from a checklist, with a search box for longer lists.
+* Fixed: a menu item keeps every tag picked on it.
+* Fixed: FluentCRM custom fields are offered in the field mapping.
+* Fixed: the logs and field mapping tables fit the screen, including on phones.
+* Fixed: log times show in the site's timezone.
 
 = 1.2.0 =
 * Security: a user is only linked to an existing CRM contact, and gets the tags on it, once they have confirmed that the email address is theirs. Resetting a password confirms it, as do the activation link of a network and the verification link of WooCommerce. An administrator can confirm it too.
