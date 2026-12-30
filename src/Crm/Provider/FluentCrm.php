@@ -185,7 +185,7 @@ final class FluentCrm extends AbstractProvider implements SupportsTags, Supports
 			),
 		);
 
-		$custom_field_class = '\FluentCrm\App\Services\CustomContactField';
+		$custom_field_class = '\FluentCrm\App\Models\CustomContactField';
 
 		if ( class_exists( $custom_field_class ) ) {
 			$service = new $custom_field_class();

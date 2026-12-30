@@ -79,6 +79,22 @@ final class Subscriber {
 	}
 }
 
+final class CustomContactField {
+
+	/** @return array<string, list<array<string, string>>> */
+	public function getGlobalFields(): array {
+		return array(
+			'fields' => array(
+				array(
+					'slug'  => 'renewal_date',
+					'label' => 'Renewal date',
+					'type'  => 'date',
+				),
+			),
+		);
+	}
+}
+
 final class Tag {
 
 	/** @return list<object> */

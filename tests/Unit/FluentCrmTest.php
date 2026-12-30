@@ -45,6 +45,18 @@ final class FluentCrmTest extends TestCase {
 		$this->shop->world->resolver->store_id( 4, '7' );
 	}
 
+	public function test_custom_fields_are_offered_for_mapping(): void {
+		$fields = ( new FluentCrm( new Client( $this->createMock( Logger::class ) ) ) )->get_available_fields();
+
+		$this->assertSame(
+			array(
+				'label' => 'Renewal date',
+				'type'  => 'date',
+			),
+			$fields['custom_renewal_date']
+		);
+	}
+
 	public function test_a_changed_address_reaches_the_contact_once_it_is_confirmed(): void {
 		$this->shop->world->users->push( 4 );
 
