@@ -95,7 +95,7 @@ class Logger {
 				'level'      => $level,
 				'user_id'    => $user_id,
 				'source'     => substr( $source, 0, 60 ),
-				'message'    => $message,
+				'message'    => self::scrub_string( $message ),
 				'context'    => empty( $context ) ? null : wp_json_encode( $context ),
 			),
 			array( '%s', '%s', '%d', '%s', '%s', '%s' )
@@ -154,7 +154,9 @@ class Logger {
 	/**
 	 * Strips credential-shaped substrings from a value.
 	 *
-	 * Covers every auth scheme the shipped providers actually send. Note that
+	 * Covers every auth scheme the shipped providers actually send, and secrets
+	 * named in a URL's query string or a JSON body, which is where a token
+	 * refresh carries them. Note that
 	 * Zoho-oauthtoken has no word boundary before "token", so a generic \bToken
 	 * pattern does not match it and it is listed explicitly.
 	 */
@@ -174,6 +176,7 @@ class Logger {
 		$patterns = array(
 			'/(' . $schemes . ')[:\s]+[A-Za-z0-9\-\._~\+\/=]{8,}/i' => '$1 ' . self::REDACTED,
 			'/\b(pk_|sk_|xkeysib-|klav_|pat-)[A-Za-z0-9\-_]{8,}/i'     => self::REDACTED,
+			'/((?:access_token|refresh_token|id_token|client_secret|api_?key|password)["\']?\s*[=:]\s*["\']?)[^\s"\'&,}]+/i' => '$1' . self::REDACTED,
 		);
 
 		return (string) preg_replace( array_keys( $patterns ), array_values( $patterns ), $value );

@@ -4,7 +4,9 @@ declare( strict_types=1 );
 
 namespace Switchyard\Tests\Unit;
 
+use Brain\Monkey\Functions;
 use Switchyard\Logger\Logger;
+use Switchyard\Settings;
 use Switchyard\Tests\TestCase;
 
 /**
@@ -109,6 +111,48 @@ final class LoggerTest extends TestCase {
 			'Zoho'           => array( 'Zoho-oauthtoken', '1000.abcdef0123456789.ghijkl' ),
 			'MailerLite'     => array( 'Bearer', 'eyJ0eXAiOiJKV1QiLCJhbGc' ),
 		);
+	}
+
+	/**
+	 * A token refresh carries its secrets in the URL and gets a new one back
+	 * in the body, and debug logging keeps both.
+	 */
+	public function test_it_scrubs_secrets_named_in_urls_and_json(): void {
+		$clean = Logger::redact(
+			array(
+				'note'     => 'POST https://accounts.example.com/token?refresh_token=1000.aaa111%2Fz&client_id=app-1&client_secret=bbb222 responded 200.',
+				'response' => '{"access_token":"ccc333","api_domain":"https://api.example.com","expires_in":3600}',
+			)
+		);
+
+		$this->assertSame( 'POST https://accounts.example.com/token?refresh_token=[redacted]&client_id=app-1&client_secret=[redacted] responded 200.', $clean['note'] );
+		$this->assertSame( '{"access_token":"[redacted]","api_domain":"https://api.example.com","expires_in":3600}', $clean['response'] );
+	}
+
+	public function test_it_scrubs_the_message_as_well_as_the_context(): void {
+		Functions\when( 'get_current_user_id' )->justReturn( 1 );
+		Functions\when( 'current_time' )->justReturn( '2027-01-01 00:00:00' );
+		Functions\when( 'wp_json_encode' )->alias( 'json_encode' );
+
+		Functions\when( 'get_option' )->justReturn( array( 'log_level' => 'debug' ) );
+
+		$before          = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb'] = new class() {
+			public string $prefix = 'wp_';
+			/** @var array<string, mixed> */
+			public array $row = array();
+			/** @param array<string, mixed> $row */
+			public function insert( string $table, array $row ): void {
+				$this->row = $row;
+			}
+		};
+
+		( new Logger( new Settings() ) )->debug( 'POST https://accounts.example.com/token?refresh_token=aaa111 responded 200.' );
+
+		$row             = $GLOBALS['wpdb']->row;
+		$GLOBALS['wpdb'] = $before;
+
+		$this->assertSame( 'POST https://accounts.example.com/token?refresh_token=[redacted] responded 200.', $row['message'] );
 	}
 
 	public function test_it_leaves_ordinary_prose_alone(): void {
